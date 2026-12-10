@@ -1,0 +1,20 @@
+name: RojLoad
+options:
+  bundleIdPrefix: com.rojload
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  RojLoad:
+    type: application
+    platform: iOS
+    sources: [RojLoad]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.rojload.app
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: RojLoad
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
