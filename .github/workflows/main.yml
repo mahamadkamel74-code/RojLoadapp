@@ -1,1 +1,30 @@
+name: Build IPA
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make icon
+        run: |
+          pip3 install pillow --break-system-packages || pip3 install pillow
+          python3 make_icon.py
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build
+        run: |
+          xcodebuild -project RojLoad.xcodeproj -scheme RojLoad -configuration Release \
+            -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/RojLoad.app Payload/
+          zip -qr RojLoad.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RojLoad-ipa
+          path: RojLoad.ipa
 
