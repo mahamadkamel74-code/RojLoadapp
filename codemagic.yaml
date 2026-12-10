@@ -1,0 +1,26 @@
+workflows:
+  rojload:
+    name: RojLoad
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Make icon
+        script: |
+          pip3 install pillow || pip3 install pillow --break-system-packages
+          python3 make_icon.py
+      - name: Generate project
+        script: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build unsigned IPA
+        script: |
+          xcodebuild -project RojLoad.xcodeproj -scheme RojLoad -configuration Release \
+            -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/RojLoad.app Payload/
+          zip -qr RojLoad.ipa Payload
+    artifacts:
+      - RojLoad.ipa
