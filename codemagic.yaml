@@ -31,9 +31,17 @@ workflows:
         script: |
           xcodebuild -project RojLoad.xcodeproj -scheme RojLoad -configuration Release \
             -sdk iphoneos -derivedDataPath build \
+            ENABLE_DEBUG_DYLIB=NO \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          APP=build/Build/Products/Release-iphoneos/RojLoad.app
+          echo "=== app bundle ==="
+          ls -la "$APP"
+          test -s "$APP/RojLoad" || { echo "ERROR: executable RojLoad is missing or empty"; exit 1; }
+          lipo -info "$APP/RojLoad"
           mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/RojLoad.app Payload/
-          zip -qr RojLoad.ipa Payload
+          cp -R "$APP" Payload/
+          zip -qry RojLoad.ipa Payload
+          echo "=== ipa contents ==="
+          unzip -l RojLoad.ipa | grep -E "RojLoad.app/(RojLoad|Info.plist)$"
     artifacts:
       - RojLoad.ipa
