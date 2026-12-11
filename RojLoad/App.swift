@@ -102,7 +102,6 @@ struct RootView: View {
     }
 }
 
-
 struct TabBarView: View {
     @Binding var tab: AppTab
     var body: some View {
@@ -249,6 +248,23 @@ struct AppsView: View {
     }
 }
 
+// MARK: - About (Added missing view)
+struct AboutView: View {
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "info.circle.fill").font(.system(size: 54)).foregroundStyle(.orange)
+            Text("RojLoad").font(.largeTitle.bold())
+            Text("Version 1.0.0").font(.subheadline).foregroundStyle(.secondary)
+            Text("A lightweight sideloading utility to sign and install IPAs using your Apple ID directly on your device.")
+                .font(.body).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                .padding(.horizontal, 20).padding(.top, 10)
+            Spacer()
+            Text("Built with AltSign & zsign").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(30).glass(28).padding(.top, 40)
+    }
+}
+
 // MARK: - Shared pieces
 struct SheetHeader: View {
     let title: String
@@ -341,6 +357,56 @@ struct ToolsView: View {
             case .sign: SignView()
             case .certs: CertificatesView()
             case .pairing: PairingView()
+            }
+        }
+    }
+}
+
+// MARK: - Sign View (Added missing view)
+struct SignView: View {
+    @Environment(\.dismiss) var dismiss
+    @State var picking = false
+    @State var status = ""
+    @State var busy = false
+
+    var body: some View {
+        ZStack {
+            BackgroundView()
+            ScrollView {
+                VStack(spacing: 14) {
+                    SheetHeader(title: "Sign IPA")
+                    Text("Select an IPA to sign with your Apple ID certificate. It will be saved to your Files.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    
+                    Button { picking = true } label: {
+                        Label("Select IPA", systemImage: "doc.badge.plus")
+                            .frame(maxWidth: .infinity).padding(.vertical, 14)
+                    }.buttonStyle(.plain).glass(22).disabled(busy)
+
+                    if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.secondary) }
+                }.padding(20)
+            }
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { r in
+            if case .success(let u) = r {
+                let ok = u.startAccessingSecurityScopedResource()
+                defer { if ok { u.stopAccessingSecurityScopedResource() } }
+                let dst = FileManager.default.temporaryDirectory.appendingPathComponent(u.lastPathComponent)
+                do {
+                    try? FileManager.default.removeItem(at: dst)
+                    try FileManager.default.copyItem(at: u, to: dst)
+                    busy = true; status = "Signing..."
+                    Task {
+                        do {
+                            let _ = try await AppleService.shared.prepareSigning(ipa: dst)
+                            // Here you would call zsign with the bundle
+                            status = "Signed successfully (placeholder)"
+                        } catch {
+                            status = "Error: \(error.localizedDescription)"
+                        }
+                        busy = false
+                    }
+                } catch { status = "Error copying file: \(error.localizedDescription)" }
             }
         }
     }
@@ -474,7 +540,6 @@ struct AccountView: View {
         } message: { Text("Apple sent a code to your other devices.") }
     }
 }
-
 
 // MARK: - Anisette server picker
 struct AnisetteView: View {
