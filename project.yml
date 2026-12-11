@@ -3,10 +3,17 @@ options:
   bundleIdPrefix: com.rojload
   deploymentTarget:
     iOS: "16.0"
+packages:
+  AltSign:
+    url: https://github.com/SideStore/AltSign
+    branch: develop
 targets:
   RojLoad:
     type: application
     platform: iOS
+    dependencies:
+      - package: AltSign
+        product: AltSign-Static
     sources:
       - path: RojLoad
       - path: ThirdParty/zsign/src
