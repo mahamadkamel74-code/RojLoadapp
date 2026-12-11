@@ -191,7 +191,7 @@ struct InstallView: View {
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .fileImporter(isPresented: $picking,
-                      allowedContentTypes: [UTType(filenameExtension: "ipa") ?? .data]) { r in
+                      allowedContentTypes: [.item]) { r in
             if case .success(let u) = r {
                 let ok = u.startAccessingSecurityScopedResource()
                 defer { if ok { u.stopAccessingSecurityScopedResource() } }
@@ -333,7 +333,7 @@ struct SignView: View {
                 .padding(20)
             }
         }
-        .fileImporter(isPresented: $showPicker, allowedContentTypes: [.data]) { r in
+        .fileImporter(isPresented: $showPicker, allowedContentTypes: [.item]) { r in
             if case .success(let u) = r, let c = copyIn(u) {
                 switch kind {
                 case .ipa: ipa = c
