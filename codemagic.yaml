@@ -2,7 +2,7 @@ workflows:
   rojload:
     name: RojLoad
     instance_type: mac_mini_m2
-    max_build_duration: 30
+    max_build_duration: 45
     environment:
       xcode: latest
     scripts:
@@ -10,6 +10,19 @@ workflows:
         script: |
           pip3 install pillow || pip3 install pillow --break-system-packages
           python3 make_icon.py
+      - name: Fetch zsign
+        script: |
+          mkdir -p ThirdParty
+          git clone --depth 1 https://github.com/zhlynn/zsign.git ThirdParty/zsign
+          ls ThirdParty/zsign/src ThirdParty/zsign/src/third-party
+      - name: Build OpenSSL for iOS
+        script: |
+          cd ThirdParty
+          git clone --depth 1 --branch openssl-3.3.2 https://github.com/openssl/openssl.git openssl-src
+          cd openssl-src
+          ./Configure ios64-xcrun no-shared no-tests no-apps -miphoneos-version-min=16.0 --prefix="$PWD/../openssl-ios"
+          make -j$(sysctl -n hw.ncpu)
+          make install_sw
       - name: Generate project
         script: |
           brew install xcodegen
