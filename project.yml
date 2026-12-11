@@ -7,7 +7,22 @@ targets:
   RojLoad:
     type: application
     platform: iOS
-    sources: [RojLoad]
+    sources:
+      - path: RojLoad
+      - path: ThirdParty/zsign/src
+        excludes:
+          - "zsign.cpp"
+          - "**/minigzip.c"
+          - "**/example.c"
+          - "**/miniunz.c"
+          - "**/minizip.c"
+          - "**/iowin32.c"
+          - "**/*.md"
+          - "**/test/**"
+          - "**/contrib/**"
+        compilerFlags: ["-DUSE_FILE32API", "-w"]
+      - path: ThirdParty/zsign/src/zsign.cpp
+        compilerFlags: ["-Dmain=zsign_main", "-w"]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.rojload.app
@@ -18,3 +33,15 @@ targets:
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: RojLoad/RojLoad-Bridging-Header.h
+        CLANG_CXX_LANGUAGE_STANDARD: gnu++17
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/ThirdParty/zsign/src"
+          - "$(SRCROOT)/ThirdParty/zsign/src/common"
+          - "$(SRCROOT)/ThirdParty/zsign/src/third-party"
+          - "$(SRCROOT)/ThirdParty/zsign/src/third-party/zlib"
+          - "$(SRCROOT)/ThirdParty/zsign/src/third-party/minizip"
+          - "$(SRCROOT)/ThirdParty/openssl-ios/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(SRCROOT)/ThirdParty/openssl-ios/lib"
+        OTHER_LDFLAGS: ["-lssl", "-lcrypto"]
