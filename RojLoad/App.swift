@@ -62,7 +62,8 @@ enum AppTab: String, CaseIterable {
 
 struct RootView: View {
     @State var tab: AppTab = .install
-    @State var showSettings = false
+    @State var showAccount = false
+    @StateObject var apple = AppleService.shared
 
     var body: some View {
         ZStack {
@@ -71,8 +72,14 @@ struct RootView: View {
                 HStack {
                     Text("RojLoad").font(.title2.bold())
                     Spacer()
-                    Button { showSettings = true } label: {
-                        Image(systemName: "gearshape.fill").font(.title3).padding(12).glass(22)
+                    Button { showAccount = true } label: {
+                        HStack(spacing: 8) {
+                            Circle().fill(apple.isLoggedIn ? Color.green : Color.orange).frame(width: 8, height: 8)
+                            Text(apple.isLoggedIn ? apple.appleID : "Sign in")
+                                .font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 160)
+                            Image(systemName: "person.crop.circle.fill").font(.title3)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 10).glass(22)
                     }.buttonStyle(.plain)
                 }
                 .padding(.horizontal, 20).padding(.top, 8)
@@ -82,7 +89,7 @@ struct RootView: View {
             }
             VStack { Spacer(); TabBarView(tab: $tab) }
         }
-        .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(isPresented: $showAccount) { AccountView() }
     }
 
     @ViewBuilder var screen: some View {
@@ -94,6 +101,7 @@ struct RootView: View {
         }
     }
 }
+
 
 struct TabBarView: View {
     @Binding var tab: AppTab
@@ -187,8 +195,6 @@ struct InstallView: View {
 
             if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.secondary) }
 
-            Text("Engine: not connected yet. Signing and installing come in the next step.")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .fileImporter(isPresented: $picking,
                       allowedContentTypes: [.item]) { r in
@@ -243,6 +249,48 @@ struct AppsView: View {
     }
 }
 
+// MARK: - Shared pieces
+struct SheetHeader: View {
+    let title: String
+    @Environment(\.dismiss) var dismiss
+    var body: some View {
+        HStack {
+            Text(title).font(.title2.bold())
+            Spacer()
+            Button("Done") { dismiss() }
+        }
+    }
+}
+
+struct PrimaryButton: View {
+    let title: String
+    var busy = false
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                if busy { ProgressView().tint(.white) }
+                Text(title).font(.headline)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 16)
+            .background(sunGradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }.buttonStyle(.plain)
+    }
+}
+
+struct InfoCard: View {
+    let title: String, value: String
+    var note: String = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.footnote).foregroundStyle(.secondary)
+            Text(value).font(.headline).textSelection(.enabled)
+            if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(.secondary) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(18).glass()
+    }
+}
+
 // MARK: - Tools
 struct ToolCard: View {
     let icon: String, title: String, text: String
@@ -253,30 +301,108 @@ struct ToolCard: View {
                 .background(sunGradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline)
-                Text(text).font(.footnote).foregroundStyle(.secondary)
+                Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
             }
             Spacer()
-            Text(badge).font(.caption2).padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Color.white.opacity(0.1), in: Capsule())
+            Text(badge).font(.caption2.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 5)
+                .background(badge == "Ready" ? Color.green.opacity(0.28) : Color.white.opacity(0.1), in: Capsule())
         }
         .padding(16).glass()
     }
 }
 
+enum ToolSheet: String, Identifiable {
+    case sign, certs, pairing
+    var id: String { rawValue }
+}
+
 struct ToolsView: View {
-    @State var showSign = false
+    @ObservedObject var apple = AppleService.shared
+    @State var sheet: ToolSheet?
     var body: some View {
         VStack(spacing: 14) {
-            Button { showSign = true } label: {
+            Button { sheet = .sign } label: {
                 ToolCard(icon: "signature", title: "Sign IPA", text: "Sign with your own p12 and profile", badge: "Ready")
             }.buttonStyle(.plain)
-            ToolCard(icon: "iphone.and.arrow.forward", title: "Pairing", text: "Create, import and export the pairing file")
-            ToolCard(icon: "checkmark.seal.fill", title: "Certificates", text: "See, export (p12) and revoke certificates")
+            Button { sheet = .certs } label: {
+                ToolCard(icon: "checkmark.seal.fill", title: "Certificates",
+                         text: "Get your certificate from your Apple ID, export p12, revoke",
+                         badge: apple.isLoggedIn ? "Ready" : "Sign in")
+            }.buttonStyle(.plain)
+            Button { sheet = .pairing } label: {
+                ToolCard(icon: "iphone.and.arrow.forward", title: "Pairing",
+                         text: "Import the pairing file made on your computer",
+                         badge: apple.udid.isEmpty ? "Import" : "Ready")
+            }.buttonStyle(.plain)
             ToolCard(icon: "bolt.fill", title: "JIT", text: "Enable JIT for your apps")
         }
-        .sheet(isPresented: $showSign) { SignView() }
+        .sheet(item: $sheet) { s in
+            switch s {
+            case .sign: SignView()
+            case .certs: CertificatesView()
+            case .pairing: PairingView()
+            }
+        }
     }
 }
+
+struct CertificatesView: View {
+    @ObservedObject var apple = AppleService.shared
+    var body: some View {
+        ZStack {
+            BackgroundView()
+            ScrollView {
+                VStack(spacing: 14) {
+                    SheetHeader(title: "Certificates")
+                    InfoCard(title: "Developer team", value: apple.isLoggedIn ? apple.teamName : "Not signed in",
+                             note: apple.certInfo.isEmpty ? "No certificate yet" : apple.certInfo)
+                    PrimaryButton(title: apple.hasP12 ? "Check certificate" : "Create certificate", busy: apple.busy) {
+                        Task { await apple.ensureCertificate(force: false) }
+                    }.disabled(!apple.isLoggedIn || apple.busy)
+                    if apple.hasP12 {
+                        InfoCard(title: "p12 password", value: apple.p12Password)
+                        ShareLink(item: apple.p12URL) {
+                            Label("Export .p12", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        }.buttonStyle(.plain).glass(22)
+                        Button { Task { await apple.revokeSaved() } } label: {
+                            Label("Revoke certificate", systemImage: "trash")
+                                .foregroundStyle(.red).frame(maxWidth: .infinity).padding(.vertical, 14)
+                        }.buttonStyle(.plain).glass(22).disabled(!apple.isLoggedIn || apple.busy)
+                    }
+                    if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary) }
+                    Text("Revoking a certificate stops every app signed with it from opening.")
+                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }.padding(20)
+            }
+        }
+    }
+}
+
+struct PairingView: View {
+    @ObservedObject var apple = AppleService.shared
+    @State var picking = false
+    var body: some View {
+        ZStack {
+            BackgroundView()
+            ScrollView {
+                VStack(spacing: 14) {
+                    SheetHeader(title: "Pairing")
+                    InfoCard(title: "Device UDID", value: apple.udid.isEmpty ? "No pairing file yet" : apple.udid,
+                             note: "iOS cannot create a pairing file on the device itself. Make it once on a computer (for example with idevice_pair or Jitterbug) and import it here.")
+                    PrimaryButton(title: apple.udid.isEmpty ? "Import pairing file" : "Replace pairing file") {
+                        picking = true
+                    }
+                    if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary) }
+                }.padding(20)
+            }
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { r in
+            if case .success(let u) = r { apple.importPairing(u) }
+        }
+    }
+}
+
 
 // MARK: - zsign
 func runZsign(_ args: [String]) -> Int32 {
@@ -391,38 +517,140 @@ struct AboutView: View {
         VStack(spacing: 14) {
             Text("RojLoad").font(.largeTitle.bold())
             Text("Version 1.0").foregroundStyle(.secondary)
-            Text("A sideloader with a glass design. The signing engine is being connected step by step.")
+            Text("A sideloader with a glass design. Sign in with your Apple ID, get a certificate and sign your apps.")
                 .multilineTextAlignment(.center).font(.footnote).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity).padding(30).glass(28)
     }
 }
 
-// MARK: - Settings
-struct SettingsView: View {
+// MARK: - Account
+struct AccountView: View {
+    @ObservedObject var apple = AppleService.shared
     @AppStorage("appleID") var appleID = ""
-    @Environment(\.dismiss) var dismiss
+    @AppStorage("anisetteURL") var anisetteURL = AppleService.defaultAnisette
+    @State var password = ""
+    @State var showAnisette = false
+
     var body: some View {
         ZStack {
             BackgroundView()
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text("Settings").font(.title2.bold())
-                    Spacer()
-                    Button("Done") { dismiss() }
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Apple ID email").font(.footnote).foregroundStyle(.secondary)
-                    TextField("name@example.com", text: $appleID)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .keyboardType(.emailAddress)
-                    Text("Email only. The password is never stored by this screen.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(18).glass()
-                Spacer()
+            ScrollView {
+                VStack(spacing: 14) {
+                    SheetHeader(title: "Apple ID")
+                    if apple.isLoggedIn {
+                        InfoCard(title: "Signed in as", value: apple.appleID, note: "Team: \(apple.teamName)")
+                        Button { apple.signOut() } label: {
+                            Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        }.buttonStyle(.plain).glass(22)
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) {
+                            TextField("Apple ID email", text: $appleID)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .keyboardType(.emailAddress).padding(14).glass(16)
+                            SecureField("Password", text: $password).padding(14).glass(16)
+                            Text("Your password goes only to Apple and is kept in this device's Keychain.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(18).glass()
+                        PrimaryButton(title: "Sign in", busy: apple.busy) {
+                            Task { await apple.signIn(appleID: appleID, password: password); password = "" }
+                        }.disabled(appleID.isEmpty || password.isEmpty || apple.busy)
+                    }
+                    Button { showAnisette = true } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Anisette server").font(.headline)
+                                Text(anisetteURL).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }.padding(16)
+                    }.buttonStyle(.plain).glass(20)
+                    if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary) }
+                }.padding(20)
             }
-            .padding(20)
+        }
+        .sheet(isPresented: $showAnisette) { AnisetteView() }
+        .alert("Verification code", isPresented: $apple.askCode) {
+            TextField("6 digits", text: $apple.codeInput).keyboardType(.numberPad)
+            Button("Verify") { apple.submitCode() }
+            Button("Cancel", role: .cancel) { apple.cancelCode() }
+        } message: { Text("Apple sent a code to your other devices.") }
+    }
+}
+
+
+// MARK: - Anisette server picker
+struct AnisetteView: View {
+    @ObservedObject var apple = AppleService.shared
+    @AppStorage("anisetteURL") var current = AppleService.defaultAnisette
+    @State var draft = ""
+    @State var saved: [String] = UserDefaults.standard.stringArray(forKey: "anisetteSaved") ?? []
+
+    var all: [String] {
+        var l = [AppleService.defaultAnisette]
+        for s in saved where !l.contains(s) { l.append(s) }
+        return l
+    }
+
+    func persist() { UserDefaults.standard.set(saved, forKey: "anisetteSaved") }
+
+    var body: some View {
+        ZStack {
+            BackgroundView()
+            ScrollView {
+                VStack(spacing: 14) {
+                    SheetHeader(title: "Anisette server")
+                    Text("Used when you sign in to your Apple ID. Pick one, or add your own server.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    VStack(spacing: 0) {
+                        ForEach(all, id: \.self) { url in
+                            Button { current = url } label: {
+                                HStack {
+                                    Text(url).font(.subheadline).lineLimit(1)
+                                    Spacer()
+                                    if current == url { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                                }.padding(16)
+                            }.buttonStyle(.plain)
+                            .contextMenu {
+                                if url != AppleService.defaultAnisette {
+                                    Button("Remove", role: .destructive) {
+                                        saved.removeAll { $0 == url }; persist()
+                                        if current == url { current = AppleService.defaultAnisette }
+                                    }
+                                }
+                            }
+                        }
+                    }.glass(20)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Add a server").font(.footnote).foregroundStyle(.secondary)
+                        TextField("https://…", text: $draft)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .keyboardType(.URL).padding(14).glass(16)
+                        HStack(spacing: 10) {
+                            Button { Task { await apple.testAnisette(draft.isEmpty ? current : draft) } } label: {
+                                Text("Test").frame(maxWidth: .infinity).padding(.vertical, 12)
+                            }.buttonStyle(.plain).glass(18)
+                            Button {
+                                let u = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !u.isEmpty else { return }
+                                if !all.contains(u) { saved.append(u); persist() }
+                                current = u; draft = ""
+                            } label: {
+                                Text("Save and use").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+                                    .background(sunGradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            }.buttonStyle(.plain).disabled(draft.isEmpty)
+                        }
+                    }.padding(18).glass()
+                    if !apple.anisetteStatus.isEmpty {
+                        Text(apple.anisetteStatus).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Text("Long-press a saved server to remove it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(20)
+            }
         }
     }
 }
