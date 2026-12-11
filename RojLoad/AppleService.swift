@@ -6,6 +6,8 @@
 
 import Foundation
 import Security
+import UIKit
+import Compression
 import AltSign
 
 enum AppleError: LocalizedError {
@@ -33,6 +35,57 @@ enum Keychain {
         return String(data: d, encoding: .utf8)
     }
     static func delete(_ key: String) { SecItemDelete(base(key) as CFDictionary) }
+}
+
+// Reads CFBundleIdentifier / name from Payload/*.app/Info.plist inside an .ipa (no unzip needed)
+struct IPAInfo {
+    let bundleID: String
+    let name: String
+
+    static func read(_ url: URL) throws -> IPAInfo {
+        let bad = AppleError.msg("Could not read this IPA")
+        let d = try Data(contentsOf: url, options: .mappedIfSafe)
+        func u16(_ o: Int) -> Int { Int(d[o]) | Int(d[o + 1]) << 8 }
+        func u32(_ o: Int) -> Int { u16(o) | u16(o + 2) << 16 }
+        guard d.count > 22 else { throw bad }
+        var e = d.count - 22
+        while e >= 0 && u32(e) != 0x06054b50 { e -= 1 }
+        guard e >= 0 else { throw bad }
+        var p = u32(e + 16)
+        for _ in 0..<u16(e + 10) {
+            guard p + 46 <= d.count, u32(p) == 0x02014b50 else { break }
+            let method = u16(p + 10), csize = u32(p + 20), usize = u32(p + 24)
+            let nlen = u16(p + 28), xlen = u16(p + 30), clen = u16(p + 32), lho = u32(p + 42)
+            let name = String(decoding: d[(p + 46)..<(p + 46 + nlen)], as: UTF8.self)
+            p += 46 + nlen + xlen + clen
+            let parts = name.split(separator: "/")
+            guard parts.count == 3, parts[0] == "Payload", parts[1].hasSuffix(".app"), parts[2] == "Info.plist" else { continue }
+            let start = lho + 30 + u16(lho + 26) + u16(lho + 28)
+            guard start + csize <= d.count else { throw bad }
+            let raw = d.subdata(in: start..<(start + csize))
+            var plistData = raw
+            if method == 8 {
+                var out = [UInt8](repeating: 0, count: usize)
+                let n = raw.withUnsafeBytes { src in
+                    compression_decode_buffer(&out, usize, src.bindMemory(to: UInt8.self).baseAddress!, csize, nil, COMPRESSION_ZLIB)
+                }
+                guard n == usize else { throw bad }
+                plistData = Data(out)
+            } else if method != 0 { throw bad }
+            guard let pl = try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+                  let id = pl["CFBundleIdentifier"] as? String else { throw bad }
+            let nm = (pl["CFBundleDisplayName"] as? String) ?? (pl["CFBundleName"] as? String) ?? id
+            return IPAInfo(bundleID: id, name: nm)
+        }
+        throw bad
+    }
+}
+
+struct SigningBundle {
+    let p12: URL
+    let password: String
+    let profile: URL
+    let bundleID: String
 }
 
 @MainActor
@@ -209,7 +262,18 @@ final class AppleService: ObservableObject {
         } catch { status = "Error: \(error.localizedDescription)" }
     }
 
-    // MARK: pairing file (needed for the device UDID, later for JIT)
+    // MARK: UDID typed by hand (signing only needs this, not a pairing file)
+    func setUDID(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let okChars = t.allSatisfy { $0.isHexDigit || $0 == "-" }
+        guard okChars, t.count == 25 || t.count == 40 else {
+            status = "This does not look like a UDID (25 or 40 characters)"; return
+        }
+        UserDefaults.standard.set(t, forKey: "udid"); udid = t
+        status = "UDID saved"
+    }
+
+    // MARK: pairing file (optional: only needed later for JIT / installing)
     func importPairing(_ url: URL) {
         let ok = url.startAccessingSecurityScopedResource()
         defer { if ok { url.stopAccessingSecurityScopedResource() } }
@@ -221,5 +285,55 @@ final class AppleService: ObservableObject {
             UserDefaults.standard.set(id, forKey: "udid"); udid = id
             status = "Pairing file imported"
         } catch { status = "Error: \(error.localizedDescription)" }
+    }
+
+    // MARK: everything needed to sign one IPA with the Apple ID certificate
+    func prepareSigning(ipa: URL) async throws -> SigningBundle {
+        guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first (button at the top right)") }
+        guard !udid.isEmpty else { throw AppleError.msg("Add your device UDID first (Tools > Device)") }
+        busy = true; defer { busy = false }
+
+        status = "Reading IPA…"
+        let info = try IPAInfo.read(ipa)
+
+        status = "Preparing certificate…"
+        await ensureCertificate(force: false)
+        guard hasP12 else { throw AppleError.msg(status) }
+
+        status = "Registering device…"
+        let type: ALTDeviceType = UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
+        let devices: [ALTDevice] = try await call {
+            ALTAppleAPI.shared.fetchDevices(for: team, types: .all, session: session, completionHandler: $0)
+        }
+        let myUDID = udid
+        if !devices.contains(where: { $0.identifier == myUDID }) {
+            let name = UIDevice.current.name
+            let _: ALTDevice = try await call {
+                ALTAppleAPI.shared.registerDevice(name: name, identifier: myUDID, type: type, team: team, session: session, completionHandler: $0)
+            }
+        }
+
+        // Free accounts need a unique bundle id, so the team id is added to the end
+        let newID = info.bundleID + "." + team.identifier
+        status = "Creating App ID…"
+        let appIDs: [ALTAppID] = try await call {
+            ALTAppleAPI.shared.fetchAppIDs(for: team, session: session, completionHandler: $0)
+        }
+        let appID: ALTAppID
+        if let found = appIDs.first(where: { $0.bundleIdentifier == newID }) {
+            appID = found
+        } else {
+            appID = try await call {
+                ALTAppleAPI.shared.addAppID(withName: info.name, bundleIdentifier: newID, team: team, session: session, completionHandler: $0)
+            }
+        }
+
+        status = "Downloading profile…"
+        let profile: ALTProvisioningProfile = try await call {
+            ALTAppleAPI.shared.fetchProvisioningProfile(for: appID, deviceType: type, team: team, session: session, completionHandler: $0)
+        }
+        let profURL = FileManager.default.temporaryDirectory.appendingPathComponent("RojLoad.mobileprovision")
+        try profile.data.write(to: profURL, options: .atomic)
+        return SigningBundle(p12: p12URL, password: p12Password, profile: profURL, bundleID: newID)
     }
 }
