@@ -210,11 +210,12 @@ final class AppleService: ObservableObject {
     }
 
     // MARK: certificates
-    private func revoke(_ c: ALTCertificate) async throws {
-        guard let team, let session else { return }
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            ALTAppleAPI.shared.revoke(c, for: team, session: session) { ok, error in
-                if ok { cont.resume() } else { cont.resume(throwing: error ?? AppleError.msg("Revoke failed")) }
+    private func revokeAll<C>(_ items: [C], _ op: (C, @escaping (Bool, Error?) -> Void) -> Void) async throws {
+        for item in items {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                op(item) { ok, error in
+                    if ok { cont.resume() } else { cont.resume(throwing: error ?? AppleError.msg("Revoke failed")) }
+                }
             }
         }
     }
@@ -224,7 +225,7 @@ final class AppleService: ObservableObject {
         busy = true; status = "Checking certificates…"
         defer { busy = false }
         do {
-            let remote: [ALTCertificate] = try await call {
+            let remote: [ALTX509Certificate] = try await call {
                 ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
             }
             let mine = remote.filter { ($0.machineName ?? "").hasPrefix("RojLoad") }
@@ -233,13 +234,15 @@ final class AppleService: ObservableObject {
                 certInfo = "Certificate is valid"; status = "Certificate already exists"; return
             }
             status = "Creating certificate…"
-            for c in mine { try await revoke(c) }
+            try await revokeAll(mine) { c, done in
+                ALTAppleAPI.shared.revoke(c, for: team, session: session, completionHandler: done)
+            }
             let name = "RojLoad " + String(UUID().uuidString.prefix(6))
-            let cert: ALTCertificate = try await call {
+            let cert: ALTX509Certificate = try await call {
                 ALTAppleAPI.shared.addCertificate(machineName: name, to: team, session: session, completionHandler: $0)
             }
             let pw = String(UUID().uuidString.prefix(12))
-            guard let data = cert.encryptedP12Data(withPassword: pw) else { throw AppleError.msg("Could not export the p12") }
+            guard let data = cert.encryptedP12Data(password: pw) else { throw AppleError.msg("Could not export the p12") }
             try data.write(to: p12URL, options: .atomic)
             Keychain.set("p12pw", pw)
             UserDefaults.standard.set(cert.serialNumber, forKey: "certSerial")
@@ -251,10 +254,13 @@ final class AppleService: ObservableObject {
         guard let team, let session else { status = "Sign in first"; return }
         busy = true; defer { busy = false }
         do {
-            let remote: [ALTCertificate] = try await call {
+            let remote: [ALTX509Certificate] = try await call {
                 ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
             }
-            for c in remote where (c.machineName ?? "").hasPrefix("RojLoad") { try await revoke(c) }
+            let mine = remote.filter { ($0.machineName ?? "").hasPrefix("RojLoad") }
+            try await revokeAll(mine) { c, done in
+                ALTAppleAPI.shared.revoke(c, for: team, session: session, completionHandler: done)
+            }
             try? FileManager.default.removeItem(at: p12URL)
             UserDefaults.standard.removeObject(forKey: "certSerial")
             Keychain.delete("p12pw")
