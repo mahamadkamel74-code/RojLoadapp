@@ -29,10 +29,15 @@ workflows:
           xcodegen generate
       - name: Build unsigned IPA
         script: |
+          set -o pipefail
           xcodebuild -project RojLoad.xcodeproj -scheme RojLoad -configuration Release \
             -sdk iphoneos -derivedDataPath build \
             ENABLE_DEBUG_DYLIB=NO \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log || {
+              echo "=================== ALL ERRORS ==================="
+              grep -E "error:" build.log | sort -u
+              exit 1
+            }
           APP=build/Build/Products/Release-iphoneos/RojLoad.app
           echo "=== app bundle ==="
           ls -la "$APP"
