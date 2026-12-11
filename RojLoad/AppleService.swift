@@ -184,6 +184,7 @@ final class AppleService: ObservableObject {
             let anisette = try await fetchAnisette()
             let pair: (ALTAccount, ALTAppleAPISession) = try await withCheckedThrowingContinuation { cont in
                 ALTAppleAPI.shared.authenticate(appleID: appleID, password: password, anisetteData: anisette,
+                    xcodeVersion: "11.2 (11B41)",
                     verificationHandler: { [weak self] completion in
                         Task { @MainActor in completion(await self?.requestCode()) }
                     },
@@ -242,7 +243,7 @@ final class AppleService: ObservableObject {
                 ALTAppleAPI.shared.addCertificate(machineName: name, to: team, session: session, completionHandler: $0)
             }
             let pw = String(UUID().uuidString.prefix(12))
-            guard let data = cert.encryptedP12Data(password: pw) else { throw AppleError.msg("Could not export the p12") }
+            let data = try cert.encryptedP12Data(password: pw)
             try data.write(to: p12URL, options: .atomic)
             Keychain.set("p12pw", pw)
             UserDefaults.standard.set(cert.serialNumber, forKey: "certSerial")
