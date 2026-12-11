@@ -399,7 +399,6 @@ struct SignView: View {
                     Task {
                         do {
                             let _ = try await AppleService.shared.prepareSigning(ipa: dst)
-                            // Here you would call zsign with the bundle
                             status = "Signed successfully (placeholder)"
                         } catch {
                             status = "Error: \(error.localizedDescription)"
