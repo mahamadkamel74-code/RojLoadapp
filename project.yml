@@ -13,7 +13,7 @@ targets:
     platform: iOS
     dependencies:
       - package: AltSign
-        product: AltSign-Static
+        product: AltSign
     sources:
       - path: RojLoad
       - path: ThirdParty/zsign/src
