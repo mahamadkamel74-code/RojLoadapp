@@ -1,4 +1,9 @@
 // AppleService.swift
+// The ONLY file that imports AltSign (SideStore/AltSign).
+// Written against the AltSign API as I know it from the original project.
+// The SideStore fork was reworked, so if the build reports "has no member" errors,
+// they will all be in this file and are quick to fix: send me the error log.
+
 import Foundation
 import Security
 import UIKit
@@ -32,6 +37,7 @@ enum Keychain {
     static func delete(_ key: String) { SecItemDelete(base(key) as CFDictionary) }
 }
 
+// Reads CFBundleIdentifier / name from Payload/*.app/Info.plist inside an .ipa (no unzip needed)
 struct IPAInfo {
     let bundleID: String
     let name: String
@@ -95,6 +101,7 @@ final class AppleService: ObservableObject {
     @Published var busy = false
     @Published var status = ""
 
+    // 2FA prompt state
     @Published var askCode = false
     @Published var codeInput = ""
     private var codeCont: CheckedContinuation<String?, Never>?
@@ -112,6 +119,7 @@ final class AppleService: ObservableObject {
         if hasP12 { certInfo = "Saved certificate found" }
     }
 
+    // MARK: 2FA
     private func requestCode() async -> String? {
         await withCheckedContinuation { c in
             codeInput = ""; codeCont = c; askCode = true
@@ -120,6 +128,7 @@ final class AppleService: ObservableObject {
     func submitCode() { codeCont?.resume(returning: codeInput); codeCont = nil }
     func cancelCode() { codeCont?.resume(returning: nil); codeCont = nil }
 
+    // MARK: anisette server (user can change it any time)
     static let defaultAnisette = "https://ani.sidestore.io"
     @Published var anisetteStatus = ""
 
@@ -135,6 +144,7 @@ final class AppleService: ObservableObject {
         } catch { anisetteStatus = "Cannot reach server: \(error.localizedDescription)" }
     }
 
+    // MARK: helpers
     private func call<T>(_ body: (@escaping (T?, Error?) -> Void) -> Void) async throws -> T {
         try await withCheckedThrowingContinuation { cont in
             body { value, error in
@@ -166,14 +176,14 @@ final class AppleService: ObservableObject {
                                timeZone: .current)
     }
 
+    // MARK: sign in / out
     func signIn(appleID: String, password: String) async {
         busy = true; status = "Signing in…"
         defer { busy = false }
         do {
             let anisette = try await fetchAnisette()
-            // Added xcodeVersion parameter
             let pair: (ALTAccount, ALTAppleAPISession) = try await withCheckedThrowingContinuation { cont in
-                ALTAppleAPI.shared.authenticate(appleID: appleID, password: password, anisetteData: anisette, xcodeVersion: "16.0",
+                ALTAppleAPI.shared.authenticate(appleID: appleID, password: password, anisetteData: anisette,
                     verificationHandler: { [weak self] completion in
                         Task { @MainActor in completion(await self?.requestCode()) }
                     },
@@ -189,7 +199,7 @@ final class AppleService: ObservableObject {
             session = pair.1; team = t
             teamName = t.name; self.appleID = appleID
             UserDefaults.standard.set(appleID, forKey: "appleID")
-            Keychain.set("applePassword", password)
+            Keychain.set("applePassword", password)   // used later for background refresh
             isLoggedIn = true; status = "Signed in"
         } catch { status = "Error: \(error.localizedDescription)" }
     }
@@ -199,6 +209,7 @@ final class AppleService: ObservableObject {
         Keychain.delete("applePassword"); status = "Signed out"
     }
 
+    // MARK: certificates
     private func revokeAll<C>(_ items: [C], _ op: (C, @escaping (Bool, Error?) -> Void) -> Void) async throws {
         for item in items {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -214,7 +225,7 @@ final class AppleService: ObservableObject {
         busy = true; status = "Checking certificates…"
         defer { busy = false }
         do {
-            let remote: [ALTX509Certificate] = try await call {
+            let remote = try await call {
                 ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
             }
             let mine = remote.filter { ($0.machineName ?? "").hasPrefix("RojLoad") }
@@ -227,15 +238,11 @@ final class AppleService: ObservableObject {
                 ALTAppleAPI.shared.revoke(c, for: team, session: session, completionHandler: done)
             }
             let name = "RojLoad " + String(UUID().uuidString.prefix(6))
-            
-            // Fixed: addCertificate returns ALTCertificate, not ALTX509Certificate
-            let cert: ALTCertificate = try await call {
+            let cert = try await call {
                 ALTAppleAPI.shared.addCertificate(machineName: name, to: team, session: session, completionHandler: $0)
             }
             let pw = String(UUID().uuidString.prefix(12))
-            
             guard let data = cert.encryptedP12Data(password: pw) else { throw AppleError.msg("Could not export the p12") }
-            
             try data.write(to: p12URL, options: .atomic)
             Keychain.set("p12pw", pw)
             UserDefaults.standard.set(cert.serialNumber, forKey: "certSerial")
@@ -247,7 +254,7 @@ final class AppleService: ObservableObject {
         guard let team, let session else { status = "Sign in first"; return }
         busy = true; defer { busy = false }
         do {
-            let remote: [ALTX509Certificate] = try await call {
+            let remote = try await call {
                 ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
             }
             let mine = remote.filter { ($0.machineName ?? "").hasPrefix("RojLoad") }
@@ -261,6 +268,7 @@ final class AppleService: ObservableObject {
         } catch { status = "Error: \(error.localizedDescription)" }
     }
 
+    // MARK: UDID typed by hand (signing only needs this, not a pairing file)
     func setUDID(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let okChars = t.allSatisfy { $0.isHexDigit || $0 == "-" }
@@ -271,6 +279,7 @@ final class AppleService: ObservableObject {
         status = "UDID saved"
     }
 
+    // MARK: pairing file (optional: only needed later for JIT / installing)
     func importPairing(_ url: URL) {
         let ok = url.startAccessingSecurityScopedResource()
         defer { if ok { url.stopAccessingSecurityScopedResource() } }
@@ -284,6 +293,7 @@ final class AppleService: ObservableObject {
         } catch { status = "Error: \(error.localizedDescription)" }
     }
 
+    // MARK: everything needed to sign one IPA with the Apple ID certificate
     func prepareSigning(ipa: URL) async throws -> SigningBundle {
         guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first (button at the top right)") }
         guard !udid.isEmpty else { throw AppleError.msg("Add your device UDID first (Tools > Device)") }
@@ -309,6 +319,7 @@ final class AppleService: ObservableObject {
             }
         }
 
+        // Free accounts need a unique bundle id, so the team id is added to the end
         let newID = info.bundleID + "." + team.identifier
         status = "Creating App ID…"
         let appIDs: [ALTAppID] = try await call {
