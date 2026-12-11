@@ -330,9 +330,9 @@ struct ToolsView: View {
                          badge: apple.isLoggedIn ? "Ready" : "Sign in")
             }.buttonStyle(.plain)
             Button { sheet = .pairing } label: {
-                ToolCard(icon: "iphone.and.arrow.forward", title: "Pairing",
-                         text: "Import the pairing file made on your computer",
-                         badge: apple.udid.isEmpty ? "Import" : "Ready")
+                ToolCard(icon: "iphone.and.arrow.forward", title: "Device",
+                         text: "Your UDID, and the pairing file if you have one",
+                         badge: apple.udid.isEmpty ? "Add UDID" : "Ready")
             }.buttonStyle(.plain)
             ToolCard(icon: "bolt.fill", title: "JIT", text: "Enable JIT for your apps")
         }
@@ -382,17 +382,32 @@ struct CertificatesView: View {
 struct PairingView: View {
     @ObservedObject var apple = AppleService.shared
     @State var picking = false
+    @State var typed = ""
     var body: some View {
         ZStack {
             BackgroundView()
             ScrollView {
                 VStack(spacing: 14) {
-                    SheetHeader(title: "Pairing")
-                    InfoCard(title: "Device UDID", value: apple.udid.isEmpty ? "No pairing file yet" : apple.udid,
-                             note: "iOS cannot create a pairing file on the device itself. Make it once on a computer (for example with idevice_pair or Jitterbug) and import it here.")
-                    PrimaryButton(title: apple.udid.isEmpty ? "Import pairing file" : "Replace pairing file") {
-                        picking = true
-                    }
+                    SheetHeader(title: "Device")
+                    InfoCard(title: "Device UDID", value: apple.udid.isEmpty ? "Not set yet" : apple.udid,
+                             note: "Apple needs your UDID to make a profile. Signing does not need a pairing file.")
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Type or paste your UDID").font(.footnote).foregroundStyle(.secondary)
+                        TextField("00008110-001234567890401E", text: $typed)
+                            .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                            .padding(14).glass(16)
+                        PrimaryButton(title: "Save UDID") { apple.setUDID(typed); typed = "" }
+                            .disabled(typed.isEmpty)
+                    }.padding(18).glass()
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Pairing file (optional)").font(.footnote).foregroundStyle(.secondary)
+                        Text("Needed later for JIT and installing. iOS cannot make it on the device itself, so import the one made on a computer. It also fills in the UDID.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button { picking = true } label: {
+                            Label("Import pairing file", systemImage: "doc.badge.plus")
+                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        }.buttonStyle(.plain).glass(22)
+                    }.padding(18).glass()
                     if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary) }
                 }.padding(20)
             }
@@ -400,127 +415,6 @@ struct PairingView: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { r in
             if case .success(let u) = r { apple.importPairing(u) }
         }
-    }
-}
-
-
-// MARK: - zsign
-func runZsign(_ args: [String]) -> Int32 {
-    var cargs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
-    cargs.append(nil)
-    defer { for p in cargs { free(p) } }
-    return rj_zsign(Int32(args.count), &cargs)
-}
-
-struct SignView: View {
-    enum Kind { case ipa, p12, prov }
-    @State var ipa: URL?
-    @State var p12: URL?
-    @State var prov: URL?
-    @State var password = ""
-    @State var status = ""
-    @State var busy = false
-    @State var out: URL?
-    @State var showPicker = false
-    @State var kind: Kind = .ipa
-    @Environment(\.dismiss) var dismiss
-
-    var body: some View {
-        ZStack {
-            BackgroundView()
-            ScrollView {
-                VStack(spacing: 14) {
-                    HStack {
-                        Text("Sign IPA").font(.title2.bold())
-                        Spacer()
-                        Button("Done") { dismiss() }
-                    }
-                    pickRow("IPA file", ipa, .ipa)
-                    pickRow("Certificate (.p12)", p12, .p12)
-                    pickRow("Profile (.mobileprovision)", prov, .prov)
-                    SecureField("p12 password", text: $password)
-                        .padding(16).glass(20)
-                    Button { sign() } label: {
-                        HStack {
-                            if busy { ProgressView().tint(.white) }
-                            Text(busy ? "Signing…" : "Sign").font(.headline)
-                        }
-                        .frame(maxWidth: .infinity).padding(.vertical, 16)
-                        .background(sunGradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    }.buttonStyle(.plain).disabled(busy || ipa == nil || p12 == nil || prov == nil)
-                    if let o = out {
-                        ShareLink(item: o) {
-                            Label("Share signed IPA", systemImage: "square.and.arrow.up")
-                                .frame(maxWidth: .infinity).padding(.vertical, 14)
-                        }.buttonStyle(.plain).glass(22)
-                    }
-                    if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.secondary) }
-                }
-                .padding(20)
-            }
-        }
-        .fileImporter(isPresented: $showPicker, allowedContentTypes: [.item]) { r in
-            if case .success(let u) = r, let c = copyIn(u) {
-                switch kind {
-                case .ipa: ipa = c
-                case .p12: p12 = c
-                case .prov: prov = c
-                }
-            }
-        }
-    }
-
-    func pickRow(_ title: String, _ url: URL?, _ k: Kind) -> some View {
-        Button { kind = k; showPicker = true } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.headline)
-                    Text(url?.lastPathComponent ?? "Tap to choose").font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: url == nil ? "plus.circle" : "checkmark.circle.fill")
-                    .foregroundStyle(url == nil ? Color.white : Color.green)
-            }
-            .padding(16)
-        }.buttonStyle(.plain).glass(20)
-    }
-
-    func copyIn(_ u: URL) -> URL? {
-        let ok = u.startAccessingSecurityScopedResource()
-        defer { if ok { u.stopAccessingSecurityScopedResource() } }
-        let dst = FileManager.default.temporaryDirectory.appendingPathComponent(u.lastPathComponent)
-        try? FileManager.default.removeItem(at: dst)
-        do { try FileManager.default.copyItem(at: u, to: dst); return dst } catch { status = "Error: \(error.localizedDescription)"; return nil }
-    }
-
-    func sign() {
-        guard let ipa = ipa, let p12 = p12, let prov = prov else { return }
-        busy = true; status = "Signing…"; out = nil
-        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("signed-" + ipa.lastPathComponent)
-        try? FileManager.default.removeItem(at: outURL)
-        let args = ["zsign", "-k", p12.path, "-p", password, "-m", prov.path, "-o", outURL.path, ipa.path]
-        DispatchQueue.global().async {
-            let code = runZsign(args)
-            DispatchQueue.main.async {
-                busy = false
-                if code == 0 && FileManager.default.fileExists(atPath: outURL.path) {
-                    out = outURL; status = "Signed"
-                } else { status = "Failed (code \(code))" }
-            }
-        }
-    }
-}
-
-// MARK: - About
-struct AboutView: View {
-    var body: some View {
-        VStack(spacing: 14) {
-            Text("RojLoad").font(.largeTitle.bold())
-            Text("Version 1.0").foregroundStyle(.secondary)
-            Text("A sideloader with a glass design. Sign in with your Apple ID, get a certificate and sign your apps.")
-                .multilineTextAlignment(.center).font(.footnote).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity).padding(30).glass(28)
     }
 }
 
