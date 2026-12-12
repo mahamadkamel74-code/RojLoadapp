@@ -36,6 +36,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: RojLoad
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "RojLoad talks to this device through LocalDevVPN."
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "IconOcean IconMint IconRose IconViolet IconMono"
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
