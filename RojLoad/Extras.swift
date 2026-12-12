@@ -201,7 +201,7 @@ struct AppsView: View {
                 }
             }
             Spacer()
-            ShareLink(item: store.url(item)) { Image(systemName: "square.and.arrow.up").font(.title3) }
+            Button { FileShare.present(store.url(item)) } label: { Image(systemName: "square.and.arrow.up").font(.title3) }
             Button { store.remove(item) } label: { Image(systemName: "trash").font(.title3).foregroundStyle(.red) }
         }
         .buttonStyle(.plain)
@@ -356,6 +356,9 @@ func signIPAWithAppleID(_ ipa: URL) async throws -> URL {
     guard code == 0, FileManager.default.fileExists(atPath: out.path) else {
         throw AppleError.msg("Signing failed (zsign code \(code))")
     }
+    let size = ((try? FileManager.default.attributesOfItem(atPath: out.path)[.size]) as? NSNumber)?.intValue ?? 0
+    guard size > 50_000 else { throw AppleError.msg("The signed file is empty or broken. Try signing again.") }
+    _ = try IPAInfo.read(out)   // must still be a readable IPA
     SignedStore.shared.add(from: out, name: b.name, bundleID: b.bundleID, viaAppleID: true)
     return out
 }
