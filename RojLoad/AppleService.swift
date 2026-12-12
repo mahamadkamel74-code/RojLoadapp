@@ -8,6 +8,7 @@ import Foundation
 import Security
 import UIKit
 import Compression
+import SwiftUI
 import AltSign
 
 enum AppleError: LocalizedError {
@@ -79,6 +80,12 @@ struct IPAInfo {
         }
         throw bad
     }
+}
+
+struct CertRow: Identifiable {
+    let id: String
+    let name: String
+    let serial: String
 }
 
 struct SigningBundle {
@@ -297,6 +304,76 @@ final class AppleService: ObservableObject {
             Keychain.set("p12pw", pw)
             UserDefaults.standard.set(cert.serialNumber, forKey: "certSerial")
             hasP12 = true; certInfo = "Certificate created"; status = "Done"
+        } catch {
+            let m = error.localizedDescription
+            if m.lowercased().contains("maximum number of certificates") {
+                status = "Error: a free Apple ID can only have 2 certificates and both are in use. Choose one to revoke, or import the p12 exported from SideInstaller."
+                presentCertPicker()
+            } else { status = "Error: \(m)" }
+        }
+    }
+
+    // MARK: certificate list + revoke (used by the certificate limit screen)
+    func listCertificates() async -> [CertRow] {
+        do {
+            try await freshSession()
+            guard let team, let session else { return [] }
+            let remote = try await call {
+                ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
+            }
+            return remote.map { CertRow(id: $0.serialNumber, name: $0.machineName ?? "Unnamed certificate", serial: $0.serialNumber) }
+        } catch { status = "Error: \(error.localizedDescription)"; return [] }
+    }
+
+    func revokeCertificate(serial: String) async -> Bool {
+        do {
+            try await freshSession()
+            guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first") }
+            let remote = try await call {
+                ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
+            }
+            guard let target = remote.first(where: { $0.serialNumber == serial }) else {
+                throw AppleError.msg("This certificate was not found any more")
+            }
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                ALTAppleAPI.shared.revoke(target, for: team, session: session, completionHandler: { ok, error in
+                    if ok { cont.resume() } else { cont.resume(throwing: error ?? AppleError.msg("Revoke failed")) }
+                })
+            }
+            if UserDefaults.standard.string(forKey: "certSerial") == serial {
+                try? FileManager.default.removeItem(at: p12URL)
+                UserDefaults.standard.removeObject(forKey: "certSerial")
+                Keychain.delete("p12pw")
+                hasP12 = false; certInfo = ""
+            }
+            status = "Certificate revoked"
+            return true
+        } catch { status = "Error: \(error.localizedDescription)"; return false }
+    }
+
+    /// Opens the "certificate limit" screen on top of whatever is showing.
+    func presentCertPicker() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        guard var top = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController ?? scene?.windows.first?.rootViewController else { return }
+        while let p = top.presentedViewController { top = p }
+        if top is UIHostingController<CertificatePickerView> { return }
+        let vc = UIHostingController(rootView: CertificatePickerView())
+        vc.modalPresentationStyle = .pageSheet
+        top.present(vc, animated: true)
+    }
+
+    /// Use a certificate you already have (for example the one exported from SideInstaller).
+    func importP12(_ url: URL, password: String) {
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            try data.write(to: p12URL, options: .atomic)
+            Keychain.set("p12pw", password)
+            UserDefaults.standard.removeObject(forKey: "certSerial")
+            hasP12 = true; certInfo = "Imported certificate: \(url.lastPathComponent)"
+            status = "Certificate imported"
         } catch { status = "Error: \(error.localizedDescription)" }
     }
 
@@ -320,44 +397,61 @@ final class AppleService: ObservableObject {
     }
 
     // MARK: Prepare Apple ID signing
-    /// Prepares the certificate and a provisioning profile already imported into
-    /// the app's Documents directory. The profile is passed unchanged to zsign.
+    /// Certificate (created or imported) + device + App ID + provisioning profile, all from your Apple ID.
     func prepareSigning(ipa: URL) async throws -> SigningBundle {
-        guard isLoggedIn else {
-            throw AppleError.msg("Sign in with your Apple ID first")
-        }
+        guard isLoggedIn else { throw AppleError.msg("Sign in with your Apple ID first") }
+        guard !udid.isEmpty else { throw AppleError.msg("Add your device UDID first (Tools > Device)") }
 
+        status = "Reading IPA…"
         let info = try IPAInfo.read(ipa)
 
-        // Create or validate the app's RojLoad signing certificate.
         if !hasP12 || !FileManager.default.fileExists(atPath: p12URL.path) {
             await ensureCertificate(force: false)
         }
-
-        guard hasP12,
-              FileManager.default.fileExists(atPath: p12URL.path),
-              !p12Password.isEmpty else {
-            throw AppleError.msg("The signing certificate is not ready. Open Certificates and create/check it first.")
+        guard hasP12, FileManager.default.fileExists(atPath: p12URL.path), !p12Password.isEmpty else {
+            throw AppleError.msg(status.hasPrefix("Error") ? status : "The signing certificate is not ready. Open Certificates and create or import one first.")
         }
 
-        // AltSign profile-generation/fetching is not implemented in the supplied
-        // project files. Use a profile the user has already placed in Documents.
-        let profileCandidates = (try? FileManager.default.contentsOfDirectory(
-            at: docs,
-            includingPropertiesForKeys: nil
-        ))?.filter { $0.pathExtension.lowercased() == "mobileprovision" } ?? []
+        status = "Contacting Apple…"
+        try await freshSession()
+        guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first") }
+        let type: ALTDeviceType = UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
 
-        guard let profile = profileCandidates.first else {
-            throw AppleError.msg("No provisioning profile was found. Add a .mobileprovision file to the app's Documents folder, then try signing again.")
+        status = "Registering device…"
+        let devices: [ALTDevice] = try await call {
+            ALTAppleAPI.shared.fetchDevices(for: team, types: .all, session: session, completionHandler: $0)
+        }
+        let myUDID = udid
+        if !devices.contains(where: { $0.identifier == myUDID }) {
+            let devName = UIDevice.current.name
+            let _: ALTDevice = try await call {
+                ALTAppleAPI.shared.registerDevice(name: devName, identifier: myUDID, type: type, team: team, session: session, completionHandler: $0)
+            }
         }
 
-        return SigningBundle(
-            name: info.name,
-            p12: p12URL,
-            password: p12Password,
-            profile: profile,
-            bundleID: info.bundleID
-        )
+        // Free accounts need a unique bundle id, so the team id is added to the end
+        let newID = info.bundleID + "." + team.identifier
+        status = "Creating App ID…"
+        let appIDs: [ALTAppID] = try await call {
+            ALTAppleAPI.shared.fetchAppIDs(for: team, session: session, completionHandler: $0)
+        }
+        let appID: ALTAppID
+        if let found = appIDs.first(where: { $0.bundleIdentifier == newID }) {
+            appID = found
+        } else {
+            appID = try await call {
+                ALTAppleAPI.shared.addAppID(withName: info.name, bundleIdentifier: newID, team: team, session: session, completionHandler: $0)
+            }
+        }
+
+        status = "Downloading profile…"
+        let profile: ALTProvisioningProfile = try await call {
+            ALTAppleAPI.shared.fetchProvisioningProfile(for: appID, deviceType: type, team: team, session: session, completionHandler: $0)
+        }
+        let profURL = FileManager.default.temporaryDirectory.appendingPathComponent("RojLoad.mobileprovision")
+        try profile.data.write(to: profURL, options: .atomic)
+
+        return SigningBundle(name: info.name, p12: p12URL, password: p12Password, profile: profURL, bundleID: newID)
     }
 
     // MARK: UDID typed by hand (signing only needs this, not a pairing file)
