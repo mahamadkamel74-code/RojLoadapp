@@ -82,6 +82,7 @@ struct IPAInfo {
 }
 
 struct SigningBundle {
+    let name: String
     let p12: URL
     let password: String
     let profile: URL
@@ -114,7 +115,11 @@ final class AppleService: ObservableObject {
     var pairingURL: URL { docs.appendingPathComponent("pairing.plist") }
     var p12Password: String { Keychain.get("p12pw") ?? "" }
 
+    private var lastAuth: Date?
+
     init() {
+        isLoggedIn = Keychain.get("applePassword") != nil && !appleID.isEmpty
+        teamName = UserDefaults.standard.string(forKey: "teamName") ?? ""
         hasP12 = FileManager.default.fileExists(atPath: p12URL.path)
         if hasP12 { certInfo = "Saved certificate found" }
     }
@@ -130,6 +135,21 @@ final class AppleService: ObservableObject {
 
     // MARK: anisette server (user can change it any time)
     static let defaultAnisette = "https://ani.sidestore.io"
+    // From SideStore's official anisette-servers list (github.com/SideStore/anisette-servers)
+    static let presetServers: [(name: String, url: String)] = [
+        ("SideStore", "https://ani.sidestore.io"),
+        ("SideStore (.app)", "https://ani.sidestore.app"),
+        ("SideStore (.zip)", "https://ani.sidestore.zip"),
+        ("SideStore (.xyz)", "https://ani.846969.xyz"),
+        ("nythepegasus", "https://ani.npeg.us"),
+        ("WE. Studio", "https://anisette.wedotstud.io"),
+        ("SteX", "https://ani.xu30.top"),
+        ("owoellen", "https://ani.owoellen.rocks"),
+        ("iDH Server", "https://ani.idevicehacked.com"),
+        ("Jayden", "https://ani.jaydenha.uk"),
+        ("crystall1nedev", "https://anisette.crystall1ne.dev"),
+        ("SideStore (new, Mac anisette)", "https://new.ani.sidestore.io")
+    ]
     @Published var anisetteStatus = ""
 
     func testAnisette(_ text: String) async {
@@ -157,11 +177,19 @@ final class AppleService: ObservableObject {
     private func fetchAnisette() async throws -> ALTAnisetteData {
         let s = (UserDefaults.standard.string(forKey: "anisetteURL") ?? AppleService.defaultAnisette)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: s) else { throw AppleError.msg("Bad anisette server URL") }
-        let (d, _) = try await URLSession.shared.data(from: url)
-        guard let j = try JSONSerialization.jsonObject(with: d) as? [String: String],
+        guard let url = URL(string: s) else { throw AppleError.msg("Bad anisette server URL: \(s)") }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 20
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let d: Data, resp: URLResponse
+        do { (d, resp) = try await URLSession.shared.data(for: req) }
+        catch { throw AppleError.msg("Cannot reach the anisette server \(s): \(error.localizedDescription). Try another server (Apple ID screen > Anisette server).") }
+        if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
+            throw AppleError.msg("Anisette server \(s) answered HTTP \(h.statusCode). Try another server.")
+        }
+        guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: String],
               let md = j["X-Apple-I-MD"], let mdm = j["X-Apple-I-MD-M"] else {
-            throw AppleError.msg("Anisette server gave an unexpected answer")
+            throw AppleError.msg("Anisette server \(s) did not give the data RojLoad needs. Try another server.")
         }
         let date = ISO8601DateFormatter().date(from: j["X-Apple-I-Client-Time"] ?? "") ?? Date()
         return ALTAnisetteData(machineID: mdm,
@@ -177,36 +205,56 @@ final class AppleService: ObservableObject {
     }
 
     // MARK: sign in / out
+    /// Full login (anisette -> Apple -> team). Asks for the 2FA code when Apple wants one.
+    private func authenticate(appleID: String, password: String) async throws {
+        status = "Contacting anisette server…"
+        let anisette = try await fetchAnisette()
+        status = "Contacting Apple…"
+        let pair: (ALTAccount, ALTAppleAPISession) = try await withCheckedThrowingContinuation { cont in
+            ALTAppleAPI.shared.authenticate(appleID: appleID, password: password, anisetteData: anisette,
+                xcodeVersion: "11.2 (11B41)",
+                verificationHandler: { [weak self] completion in
+                    Task { @MainActor in completion(await self?.requestCode()) }
+                },
+                completionHandler: { account, session, error in
+                    if let account, let session { cont.resume(returning: (account, session)) }
+                    else { cont.resume(throwing: error ?? AppleError.msg("Sign in failed")) }
+                })
+        }
+        let teams: [ALTTeam] = try await call {
+            ALTAppleAPI.shared.fetchTeams(for: pair.0, session: pair.1, completionHandler: $0)
+        }
+        guard let t = teams.first else { throw AppleError.msg("This Apple ID has no developer team") }
+        session = pair.1; team = t; lastAuth = Date()
+        teamName = t.name
+        UserDefaults.standard.set(t.name, forKey: "teamName")
+    }
+
+    /// Apple sessions go stale quickly ("Your session has expired"), so log in again before every job.
+    private func freshSession() async throws {
+        if let last = lastAuth, session != nil, Date().timeIntervalSince(last) < 30 { return }
+        guard let pw = Keychain.get("applePassword"), !appleID.isEmpty else {
+            isLoggedIn = false
+            throw AppleError.msg("Sign in with your Apple ID first")
+        }
+        try await authenticate(appleID: appleID, password: pw)
+    }
+
     func signIn(appleID: String, password: String) async {
         busy = true; status = "Signing in…"
         defer { busy = false }
         do {
-            let anisette = try await fetchAnisette()
-            let pair: (ALTAccount, ALTAppleAPISession) = try await withCheckedThrowingContinuation { cont in
-                ALTAppleAPI.shared.authenticate(appleID: appleID, password: password, anisetteData: anisette,
-                    xcodeVersion: "11.2 (11B41)",
-                    verificationHandler: { [weak self] completion in
-                        Task { @MainActor in completion(await self?.requestCode()) }
-                    },
-                    completionHandler: { account, session, error in
-                        if let account, let session { cont.resume(returning: (account, session)) }
-                        else { cont.resume(throwing: error ?? AppleError.msg("Sign in failed")) }
-                    })
-            }
-            let teams: [ALTTeam] = try await call {
-                ALTAppleAPI.shared.fetchTeams(for: pair.0, session: pair.1, completionHandler: $0)
-            }
-            guard let t = teams.first else { throw AppleError.msg("This Apple ID has no developer team") }
-            session = pair.1; team = t
-            teamName = t.name; self.appleID = appleID
+            try await authenticate(appleID: appleID, password: password)
+            self.appleID = appleID
             UserDefaults.standard.set(appleID, forKey: "appleID")
-            Keychain.set("applePassword", password)   // used later for background refresh
+            Keychain.set("applePassword", password)   // lets RojLoad log in again by itself
             isLoggedIn = true; status = "Signed in"
         } catch { status = "Error: \(error.localizedDescription)" }
     }
 
     func signOut() {
-        session = nil; team = nil; isLoggedIn = false; teamName = ""
+        session = nil; team = nil; lastAuth = nil; isLoggedIn = false; teamName = ""
+        UserDefaults.standard.removeObject(forKey: "teamName")
         Keychain.delete("applePassword"); status = "Signed out"
     }
 
@@ -222,10 +270,11 @@ final class AppleService: ObservableObject {
     }
 
     func ensureCertificate(force: Bool) async {
-        guard let team, let session else { status = "Sign in first"; return }
         busy = true; status = "Checking certificates…"
         defer { busy = false }
         do {
+            try await freshSession()
+            guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first") }
             let remote = try await call {
                 ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
             }
@@ -252,9 +301,10 @@ final class AppleService: ObservableObject {
     }
 
     func revokeSaved() async {
-        guard let team, let session else { status = "Sign in first"; return }
-        busy = true; defer { busy = false }
+        busy = true; status = "Revoking…"; defer { busy = false }
         do {
+            try await freshSession()
+            guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first") }
             let remote = try await call {
                 ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
             }
@@ -296,9 +346,11 @@ final class AppleService: ObservableObject {
 
     // MARK: everything needed to sign one IPA with the Apple ID certificate
     func prepareSigning(ipa: URL) async throws -> SigningBundle {
-        guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first (button at the top right)") }
         guard !udid.isEmpty else { throw AppleError.msg("Add your device UDID first (Tools > Device)") }
         busy = true; defer { busy = false }
+        status = "Connecting to Apple…"
+        try await freshSession()
+        guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first (button at the top right)") }
 
         status = "Reading IPA…"
         let info = try IPAInfo.read(ipa)
@@ -341,6 +393,6 @@ final class AppleService: ObservableObject {
         }
         let profURL = FileManager.default.temporaryDirectory.appendingPathComponent("RojLoad.mobileprovision")
         try profile.data.write(to: profURL, options: .atomic)
-        return SigningBundle(p12: p12URL, password: p12Password, profile: profURL, bundleID: newID)
+        return SigningBundle(name: info.name, p12: p12URL, password: p12Password, profile: profURL, bundleID: newID)
     }
 }
