@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import CFNetwork
+import Darwin
 
 // MARK: - Theme (colors)
 struct ThemePreset: Identifiable {
@@ -81,10 +82,21 @@ final class VPNMonitor: ObservableObject {
         }
     }
 
+    /// A running VPN (like LocalDevVPN) adds a tunnel interface (utunX) with an IPv4 address.
+    /// iOS always has some utun interfaces, but only with IPv6, so the IPv4 address tells them apart.
     static func check() -> Bool {
-        guard let raw = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any],
-              let scoped = raw["__SCOPED__"] as? [String: Any] else { return false }
-        return scoped.keys.contains { k in ["utun", "ipsec", "ppp", "tap", "tun"].contains { k.hasPrefix($0) } }
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return false }
+        defer { freeifaddrs(ifaddr) }
+        var p: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = p {
+            let name = String(cString: cur.pointee.ifa_name)
+            let up = (cur.pointee.ifa_flags & UInt32(IFF_UP)) != 0
+            if up, let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
+               ["utun", "ipsec", "ppp", "tun", "tap"].contains(where: { name.hasPrefix($0) }) { return true }
+            p = cur.pointee.ifa_next
+        }
+        return false
     }
 }
 
@@ -326,4 +338,24 @@ struct SettingsView: View {
         }
         message = "Temporary files cleared"
     }
+}
+
+
+// MARK: - Sign one IPA with the Apple ID certificate (used by Install and Sign IPA)
+@MainActor
+func signIPAWithAppleID(_ ipa: URL) async throws -> URL {
+    let b = try await AppleService.shared.prepareSigning(ipa: ipa)
+    AppleService.shared.status = "Signing…"
+    let out = FileManager.default.temporaryDirectory.appendingPathComponent("signed-" + ipa.lastPathComponent)
+    try? FileManager.default.removeItem(at: out)
+    let args = ["zsign", "-k", b.p12.path, "-p", b.password, "-m", b.profile.path,
+                "-b", b.bundleID, "-o", out.path, ipa.path]
+    let code: Int32 = await withCheckedContinuation { c in
+        DispatchQueue.global().async { c.resume(returning: runZsign(args)) }
+    }
+    guard code == 0, FileManager.default.fileExists(atPath: out.path) else {
+        throw AppleError.msg("Signing failed (zsign code \(code))")
+    }
+    SignedStore.shared.add(from: out, name: b.name, bundleID: b.bundleID, viaAppleID: true)
+    return out
 }
