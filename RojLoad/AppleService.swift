@@ -330,69 +330,51 @@ final class AppleService: ObservableObject {
         status = "UDID saved"
     }
 
-    // MARK: pairing file (optional: only needed later for JIT / installing)
+    // MARK: pairing file (the UDID is read from it)
+    private static let udidRegex = try! NSRegularExpression(pattern: "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{40}")
+
+    static func findUDID(in text: String) -> String? {
+        let range = NSRange(text.startIndex..., in: text)
+        guard let m = udidRegex.firstMatch(in: text, range: range), let r = Range(m.range, in: text) else { return nil }
+        return String(text[r]).uppercased()
+    }
+
     func importPairing(_ url: URL) {
         let ok = url.startAccessingSecurityScopedResource()
         defer { if ok { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
-            guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                  let id = plist["UDID"] as? String else { throw AppleError.msg("No UDID found in this file") }
             try data.write(to: pairingURL, options: .atomic)
-            UserDefaults.standard.set(id, forKey: "udid"); udid = id
-            status = "Pairing file imported"
+            var found: String?
+            var keys = "none"
+            if let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
+                keys = plist.keys.sorted().joined(separator: ", ")
+                // 1. a UDID key, 2. any text value that looks like a UDID
+                found = (plist["UDID"] as? String) ?? (plist["UniqueDeviceID"] as? String)
+                if found == nil {
+                    for case let v as String in plist.values { if let u = AppleService.findUDID(in: v) { found = u; break } }
+                }
+            }
+            // 3. the file name (pairing files are often called <UDID>.plist)
+            if found == nil { found = AppleService.findUDID(in: url.deletingPathExtension().lastPathComponent) }
+            if let id = found?.uppercased(), id.count == 25 || id.count == 40 {
+                UserDefaults.standard.set(id, forKey: "udid"); udid = id
+                status = "Pairing file imported. UDID: \(id)"
+            } else {
+                status = "Pairing file saved, but it has no UDID inside (it contains: \(keys)). Tap \"Detect UDID\" with LocalDevVPN on, or type the UDID."
+            }
         } catch { status = "Error: \(error.localizedDescription)" }
     }
 
-    // MARK: everything needed to sign one IPA with the Apple ID certificate
-    func prepareSigning(ipa: URL) async throws -> SigningBundle {
-        guard !udid.isEmpty else { throw AppleError.msg("Add your device UDID first (Tools > Device)") }
-        busy = true; defer { busy = false }
-        status = "Connecting to Apple…"
-        try await freshSession()
-        guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first (button at the top right)") }
-
-        status = "Reading IPA…"
-        let info = try IPAInfo.read(ipa)
-
-        status = "Preparing certificate…"
-        await ensureCertificate(force: false)
-        guard hasP12 else { throw AppleError.msg(status) }
-
-        status = "Registering device…"
-        let type: ALTDeviceType = UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
-        let devices: [ALTDevice] = try await call {
-            ALTAppleAPI.shared.fetchDevices(for: team, types: .all, session: session, completionHandler: $0)
+    /// Asks the device itself (through LocalDevVPN) for its UDID.
+    func detectUDID() async {
+        busy = true; status = "Asking this device for its UDID…"
+        defer { busy = false }
+        do {
+            let id = try await Lockdown.uniqueDeviceID()
+            setUDID(id)
+        } catch {
+            status = "Could not read the UDID (\(error.localizedDescription)). Turn LocalDevVPN on and try again, or type the UDID."
         }
-        let myUDID = udid
-        if !devices.contains(where: { $0.identifier == myUDID }) {
-            let name = UIDevice.current.name
-            let _: ALTDevice = try await call {
-                ALTAppleAPI.shared.registerDevice(name: name, identifier: myUDID, type: type, team: team, session: session, completionHandler: $0)
-            }
-        }
-
-        // Free accounts need a unique bundle id, so the team id is added to the end
-        let newID = info.bundleID + "." + team.identifier
-        status = "Creating App ID…"
-        let appIDs: [ALTAppID] = try await call {
-            ALTAppleAPI.shared.fetchAppIDs(for: team, session: session, completionHandler: $0)
-        }
-        let appID: ALTAppID
-        if let found = appIDs.first(where: { $0.bundleIdentifier == newID }) {
-            appID = found
-        } else {
-            appID = try await call {
-                ALTAppleAPI.shared.addAppID(withName: info.name, bundleIdentifier: newID, team: team, session: session, completionHandler: $0)
-            }
-        }
-
-        status = "Downloading profile…"
-        let profile: ALTProvisioningProfile = try await call {
-            ALTAppleAPI.shared.fetchProvisioningProfile(for: appID, deviceType: type, team: team, session: session, completionHandler: $0)
-        }
-        let profURL = FileManager.default.temporaryDirectory.appendingPathComponent("RojLoad.mobileprovision")
-        try profile.data.write(to: profURL, options: .atomic)
-        return SigningBundle(name: info.name, p12: p12URL, password: p12Password, profile: profURL, bundleID: newID)
     }
 }
