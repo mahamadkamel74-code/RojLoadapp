@@ -10,6 +10,7 @@ workflows:
         script: |
           pip3 install pillow || pip3 install pillow --break-system-packages
           python3 make_icon.py
+          python3 make_alt_icons.py
       - name: Fetch zsign
         script: |
           mkdir -p ThirdParty
