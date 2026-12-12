@@ -28,6 +28,14 @@ workflows:
         script: |
           brew install xcodegen
           xcodegen generate
+      - name: Show AltSign API
+        script: |
+          xcodebuild -resolvePackageDependencies -project RojLoad.xcodeproj -scheme RojLoad -derivedDataPath build > /dev/null 2>&1 || true
+          AS=$(find build/SourcePackages/checkouts -maxdepth 1 -iname "AltSign*" | head -1)
+          echo "=== ALTSIGN API (send this part) ==="
+          echo "folder: $AS"
+          grep -rhn --include=*.h --include=*.swift -E "(class|interface|struct|protocol) +(ALT)?(X509)?Certificate|ALTX509Certificate|encryptedP12|func addCertificate|addCertificate\(|privateKey|var data|machineName|serialNumber" "$AS" | grep -v "^\s*//" | sort -u | head -70
+          echo "=== END ALTSIGN API ==="
       - name: Build unsigned IPA
         script: |
           set -o pipefail
