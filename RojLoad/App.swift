@@ -498,6 +498,22 @@ func runZsign(_ args: [String]) -> Int32 {
     return rj_zsign(Int32(args.count), &cargs)
 }
 
+/// Runs zsign and also returns what it printed, so a failure says WHY instead of just "code -1".
+func runZsignLogged(_ args: [String]) -> (code: Int32, log: String) {
+    let logURL = FileManager.default.temporaryDirectory.appendingPathComponent("zsign.log")
+    try? FileManager.default.removeItem(at: logURL)
+    fflush(stdout); fflush(stderr)
+    let savedOut = dup(1), savedErr = dup(2)
+    let fd = open(logURL.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+    if fd >= 0 { dup2(fd, 1); dup2(fd, 2); close(fd) }
+    let code = runZsign(args)
+    fflush(stdout); fflush(stderr)
+    dup2(savedOut, 1); dup2(savedErr, 2); close(savedOut); close(savedErr)
+    let text = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+    let tail = text.split(separator: "\n").suffix(8).joined(separator: "\n")
+    return (code, String(tail.prefix(700)))
+}
+
 struct SignView: View {
     enum Kind { case ipa, p12, prov }
     @State var ipa: URL?
@@ -533,7 +549,7 @@ struct SignView: View {
                     } else {
                         pickRow("Certificate (.p12)", p12, .p12)
                         pickRow("Profile (.mobileprovision)", prov, .prov)
-                        SecureField("p12 password", text: $password)
+                        SecureField("p12 password", text: $password, prompt: Text("p12 password").foregroundStyle(.secondary))
                             .padding(16).glass(20)
                     }
                     PrimaryButton(title: busy ? "Signing…" : "Sign", busy: busy) { sign() }
@@ -613,13 +629,15 @@ struct SignView: View {
 
     func run(_ args: [String], _ outURL: URL, name: String, bundle: String, apple: Bool) {
         DispatchQueue.global().async {
-            let code = runZsign(args)
+            let result = runZsignLogged(args)
             DispatchQueue.main.async {
                 busy = false
-                if code == 0 && FileManager.default.fileExists(atPath: outURL.path) {
+                if result.code == 0 && FileManager.default.fileExists(atPath: outURL.path) {
                     out = outURL; status = "Signed. Saved in My apps."
                     SignedStore.shared.add(from: outURL, name: name, bundleID: bundle, viaAppleID: apple)
-                } else { status = "Failed (code \(code))" }
+                } else {
+                    status = "Failed (code \(result.code)). " + (result.log.isEmpty ? "zsign gave no message. Check the p12 password, and that the profile matches the certificate." : result.log)
+                }
             }
         }
     }
