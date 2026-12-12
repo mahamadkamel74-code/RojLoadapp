@@ -1,74 +1,60 @@
 import SwiftUI
 
-/// Shown when the Apple ID already has 2 certificates (the free account limit).
-struct CertificatePickerView: View {
+/// Shows every certificate on the Apple ID. A free account only allows a couple of them,
+/// so this is where you remove the ones you do not need.
+struct CertificatePicker: View {
     @ObservedObject var apple = AppleService.shared
-    @Environment(\.dismiss) var dismiss
-    @State var rows: [CertRow] = []
-    @State var loading = true
     @State var pending: CertRow?
-    @State var showConfirm = false
-    @State var message = ""
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Text("A free Apple ID can only have 2 certificates, and both are in use. RojLoad needs one free place, so choose one to revoke.")
-                    Text("Apps signed with the certificate you revoke (for example LiveContainer or StikDebug) will stop opening until you refresh them in SideInstaller or SideStore. If you are not sure, close this screen and import the p12 exported from SideInstaller instead.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("Certificates on \(apple.appleID)") {
-                    if loading { ProgressView() }
-                    ForEach(rows) { r in
-                        HStack {
+        ZStack {
+            BackgroundView()
+            ScrollView {
+                VStack(spacing: 14) {
+                    SheetHeader(title: "My certificates")
+                    Text("A free Apple ID allows only a few development certificates. Remove the ones you no longer use.")
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+
+                    PrimaryButton(title: "Refresh", busy: apple.busy) {
+                        Task { await apple.listCertificates() }
+                    }.disabled(apple.busy || !apple.isLoggedIn)
+
+                    ForEach(apple.certRows) { row in
+                        HStack(spacing: 12) {
+                            Image(systemName: row.isMine ? "checkmark.seal.fill" : "seal")
+                                .font(.title3).foregroundStyle(row.isMine ? Color.green : Color.secondary)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(r.name).font(.headline)
-                                Text("Serial …\(String(r.serial.suffix(8)))").font(.caption).foregroundStyle(.secondary)
+                                Text(row.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                Text(row.isMine ? "Used by RojLoad" : "Made by another app or computer")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Revoke", role: .destructive) { pending = r; showConfirm = true }
-                                .buttonStyle(.bordered).disabled(loading)
+                            Button { pending = row } label: {
+                                Image(systemName: "trash").font(.title3).foregroundStyle(.red)
+                            }.buttonStyle(.plain).disabled(apple.busy)
                         }
+                        .padding(14).glass(20)
                     }
-                }
-                if !message.isEmpty { Section { Text(message).font(.footnote) } }
-            }
-            .navigationTitle("Certificate limit")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("Close") { dismiss() } } }
-            .task { await load() }
-            .alert("Revoke this certificate?", isPresented: $showConfirm) {
-                Button("Revoke", role: .destructive) { if let r = pending { Task { await revoke(r) } } }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("\(pending?.name ?? "")\nApps signed with it will stop opening until they are refreshed.")
+
+                    if !apple.status.isEmpty {
+                        Text(apple.status).font(.footnote).textSelection(.enabled)
+                            .foregroundStyle(apple.status.hasPrefix("Error") ? Color.red : Color.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                }.padding(20)
             }
         }
-    }
-
-    func load() async {
-        loading = true
-        rows = await apple.listCertificates()
-        loading = false
-    }
-
-    func revoke(_ r: CertRow) async {
-        loading = true
-        let ok = await apple.revokeCertificate(serial: r.serial)
-        if ok {
-            message = "Revoked. Creating the RojLoad certificate…"
-            await apple.ensureCertificate(force: false)
-            message = apple.status
-            rows = await apple.listCertificates()
-            loading = false
-            if apple.hasP12 {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                dismiss()
+        .task { if apple.isLoggedIn { await apple.listCertificates() } }
+        .confirmationDialog("Revoke this certificate?", isPresented: Binding(get: { pending != nil },
+                                                                              set: { if !$0 { pending = nil } }),
+                            titleVisibility: .visible) {
+            Button("Revoke", role: .destructive) {
+                if let p = pending { Task { await apple.revokeCertificate(serial: p.id) } }
+                pending = nil
             }
-        } else {
-            message = apple.status
-            loading = false
+            Button("Cancel", role: .cancel) { pending = nil }
+        } message: {
+            Text("Apps signed with it will stop opening.")
         }
     }
 }
