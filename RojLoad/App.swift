@@ -426,6 +426,14 @@ struct PairingView: View {
                             .disabled(typed.isEmpty)
                     }.padding(18).glass()
                     VStack(alignment: .leading, spacing: 10) {
+                        Text("Detect automatically").font(.footnote).foregroundStyle(.secondary)
+                        Text("With LocalDevVPN on, RojLoad asks this device for its UDID. It may not work on every setup.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        PrimaryButton(title: "Detect UDID", busy: apple.busy) {
+                            Task { await apple.detectUDID() }
+                        }.disabled(apple.busy)
+                    }.padding(18).glass()
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("Pairing file (optional)").font(.footnote).foregroundStyle(.secondary)
                         Text("Import the pairing file you already use in SideInstaller. RojLoad reads your UDID from it by itself. iOS cannot make a pairing file on the device.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -434,7 +442,7 @@ struct PairingView: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
                         }.buttonStyle(.plain).glass(22)
                     }.padding(18).glass()
-                    if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary) }
+                    if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
                 }.padding(20)
             }
         }
