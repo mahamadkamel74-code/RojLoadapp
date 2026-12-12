@@ -81,6 +81,12 @@ struct IPAInfo {
     }
 }
 
+struct CertRow: Identifiable {
+    let id: String        // serial number
+    let title: String
+    let isMine: Bool      // the one RojLoad is using now
+}
+
 struct TeamDevice: Identifiable {
     let id: String      // UDID
     let name: String
@@ -106,6 +112,7 @@ final class AppleService: ObservableObject {
     @Published var udid = UserDefaults.standard.string(forKey: "udid") ?? ""
     @Published var busy = false
     @Published var teamDevices: [TeamDevice] = []
+    @Published var certRows: [CertRow] = []
     @Published var status = ""
 
     // 2FA prompt state
@@ -472,5 +479,51 @@ final class AppleService: ObservableObject {
         let profURL = FileManager.default.temporaryDirectory.appendingPathComponent("RojLoad.mobileprovision")
         try profile.data.write(to: profURL, options: .atomic)
         return SigningBundle(name: info.name, p12: p12URL, password: p12Password, profile: profURL, bundleID: newID)
+    }
+
+    // MARK: all certificates on the Apple ID (used by the certificate picker)
+    func listCertificates() async {
+        busy = true; status = "Loading certificates…"
+        defer { busy = false }
+        do {
+            try await freshSession()
+            guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first") }
+            let remote = try await call {
+                ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
+            }
+            let saved = UserDefaults.standard.string(forKey: "certSerial")
+            certRows = remote.map { c in
+                let machine = (c.machineName ?? "")
+                let tail = String(c.serialNumber.suffix(6))
+                return CertRow(id: c.serialNumber,
+                               title: machine.isEmpty ? "Certificate \(tail)" : "\(machine)  ·  \(tail)",
+                               isMine: c.serialNumber == saved)
+            }
+            status = certRows.isEmpty ? "No certificates on this Apple ID." : "\(certRows.count) certificate(s) on this Apple ID."
+        } catch { status = "Error: \(error.localizedDescription)" }
+    }
+
+    func revokeCertificate(serial: String) async {
+        busy = true; status = "Revoking…"
+        defer { busy = false }
+        do {
+            try await freshSession()
+            guard let team, let session else { throw AppleError.msg("Sign in with your Apple ID first") }
+            let remote = try await call {
+                ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
+            }
+            let target = remote.filter { $0.serialNumber == serial }
+            try await revokeAll(target) { c, done in
+                ALTAppleAPI.shared.revoke(c, for: team, session: session, completionHandler: done)
+            }
+            if serial == UserDefaults.standard.string(forKey: "certSerial") {
+                try? FileManager.default.removeItem(at: p12URL)
+                UserDefaults.standard.removeObject(forKey: "certSerial")
+                Keychain.delete("p12pw")
+                hasP12 = false; certInfo = ""
+            }
+            certRows.removeAll { $0.id == serial }
+            status = "Certificate revoked."
+        } catch { status = "Error: \(error.localizedDescription)" }
     }
 }
