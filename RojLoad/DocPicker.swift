@@ -17,7 +17,7 @@ final class DocPicker: NSObject, UIDocumentPickerDelegate {
         topController()?.present(vc, animated: true)
     }
 
-    private static func topController() -> UIViewController? {
+    static func topController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
         var top = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController ?? scene?.windows.first?.rootViewController
@@ -30,4 +30,20 @@ final class DocPicker: NSObject, UIDocumentPickerDelegate {
         DocPicker.current = nil
     }
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { DocPicker.current = nil }
+}
+
+
+/// Shares a real file (not just a link) with the system share sheet.
+/// "Open in" apps such as LiveContainer or SideStore appear in it and receive the file itself.
+enum FileShare {
+    static func present(_ url: URL) {
+        guard let top = DocPicker.topController() else { return }
+        let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let pop = vc.popoverPresentationController {      // needed on iPad
+            pop.sourceView = top.view
+            pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+            pop.permittedArrowDirections = []
+        }
+        top.present(vc, animated: true)
+    }
 }
