@@ -350,11 +350,11 @@ func signIPAWithAppleID(_ ipa: URL) async throws -> URL {
     try? FileManager.default.removeItem(at: out)
     let args = ["zsign", "-k", b.p12.path, "-p", b.password, "-m", b.profile.path,
                 "-b", b.bundleID, "-o", out.path, ipa.path]
-    let code: Int32 = await withCheckedContinuation { c in
-        DispatchQueue.global().async { c.resume(returning: runZsign(args)) }
+    let result: (code: Int32, log: String) = await withCheckedContinuation { c in
+        DispatchQueue.global().async { c.resume(returning: runZsignLogged(args)) }
     }
-    guard code == 0, FileManager.default.fileExists(atPath: out.path) else {
-        throw AppleError.msg("Signing failed (zsign code \(code))")
+    guard result.code == 0, FileManager.default.fileExists(atPath: out.path) else {
+        throw AppleError.msg("Signing failed (zsign code \(result.code)). \(result.log)")
     }
     let size = ((try? FileManager.default.attributesOfItem(atPath: out.path)[.size]) as? NSNumber)?.intValue ?? 0
     guard size > 50_000 else { throw AppleError.msg("The signed file is empty or broken. Try signing again.") }
