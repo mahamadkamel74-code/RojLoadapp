@@ -156,6 +156,9 @@ struct InstallView: View {
     @State var status = ""
     @State var busy = false
     @State var fileURL: URL?
+    @State var signedURL: URL?
+    @State var signing = false
+    @ObservedObject var apple = AppleService.shared
 
     var body: some View {
         VStack(spacing: 16) {
@@ -203,10 +206,34 @@ struct InstallView: View {
                     Label("Share \(u.lastPathComponent)", systemImage: "square.and.arrow.up")
                         .frame(maxWidth: .infinity).padding(.vertical, 14)
                 }.buttonStyle(.plain).glass(22)
+
+                PrimaryButton(title: apple.isLoggedIn ? "Sign with my Apple ID" : "Sign in with Apple ID first (top right)",
+                              busy: signing) {
+                    signWithAppleID(u)
+                }.disabled(signing || !apple.isLoggedIn)
             }
 
-            if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.secondary) }
+            if let o = signedURL {
+                ShareLink(item: o) {
+                    Label("Share signed IPA", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity).padding(.vertical, 14)
+                }.buttonStyle(.plain).glass(22)
+            }
 
+            let shown = signing ? apple.status : status
+            if !shown.isEmpty { Text(shown).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
+
+        }
+    }
+
+    func signWithAppleID(_ u: URL) {
+        signing = true; signedURL = nil; status = ""
+        Task { @MainActor in
+            do {
+                signedURL = try await signIPAWithAppleID(u)
+                status = "Signed with your Apple ID. Saved in My apps."
+            } catch { status = "Error: \(error.localizedDescription)" }
+            signing = false
         }
     }
 
@@ -217,7 +244,7 @@ struct InstallView: View {
         if dst != u { try? FileManager.default.removeItem(at: dst) }
         do {
             if dst != u { try FileManager.default.copyItem(at: u, to: dst) }
-            fileURL = dst; status = "Ready: \(u.lastPathComponent)"
+            fileURL = dst; signedURL = nil; status = "Ready: \(u.lastPathComponent)"
         } catch { status = "Error: \(error.localizedDescription)" }
     }
 
@@ -241,7 +268,7 @@ struct InstallView: View {
             let dst = FileManager.default.temporaryDirectory.appendingPathComponent(u.lastPathComponent)
             try? FileManager.default.removeItem(at: dst)
             try FileManager.default.moveItem(at: tmp, to: dst)
-            fileURL = dst; status = "Ready: \(u.lastPathComponent)"
+            fileURL = dst; signedURL = nil; status = "Ready: \(u.lastPathComponent)"
         } catch { status = "Error: \(error.localizedDescription)" }
     }
 }
@@ -389,7 +416,7 @@ struct PairingView: View {
                 VStack(spacing: 14) {
                     SheetHeader(title: "Device")
                     InfoCard(title: "Device UDID", value: apple.udid.isEmpty ? "Not set yet" : apple.udid,
-                             note: "Apple needs your UDID to make a profile. Signing does not need a pairing file.")
+                             note: "Apple needs the UDID to make a profile. Import the same pairing file SideInstaller uses and the UDID is filled in for you.")
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Type or paste your UDID").font(.footnote).foregroundStyle(.secondary)
                         TextField("00008110-001234567890401E", text: $typed)
@@ -400,7 +427,7 @@ struct PairingView: View {
                     }.padding(18).glass()
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Pairing file (optional)").font(.footnote).foregroundStyle(.secondary)
-                        Text("Needed later for JIT and installing. iOS cannot make it on the device itself, so import the one made on a computer. It also fills in the UDID.")
+                        Text("Import the pairing file you already use in SideInstaller. RojLoad reads your UDID from it by itself. iOS cannot make a pairing file on the device.")
                             .font(.caption).foregroundStyle(.secondary)
                         Button { DocPicker.present { apple.importPairing($0) } } label: {
                             Label("Import pairing file", systemImage: "doc.badge.plus")
