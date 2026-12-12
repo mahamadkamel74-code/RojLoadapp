@@ -202,7 +202,7 @@ struct InstallView: View {
             }.buttonStyle(.plain).glass(22)
 
             if let u = fileURL {
-                ShareLink(item: u) {
+                Button { FileShare.present(u) } label: {
                     Label("Share \(u.lastPathComponent)", systemImage: "square.and.arrow.up")
                         .frame(maxWidth: .infinity).padding(.vertical, 14)
                 }.buttonStyle(.plain).glass(22)
@@ -214,10 +214,12 @@ struct InstallView: View {
             }
 
             if let o = signedURL {
-                ShareLink(item: o) {
-                    Label("Share signed IPA", systemImage: "square.and.arrow.up")
+                Button { FileShare.present(o) } label: {
+                    Label("Open signed IPA in… / Share", systemImage: "square.and.arrow.up")
                         .frame(maxWidth: .infinity).padding(.vertical, 14)
                 }.buttonStyle(.plain).glass(22)
+                Text("In the list, pick LiveContainer or SideStore to install it. RojLoad cannot install by itself yet.")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
 
             let shown = signing ? apple.status : status
@@ -406,7 +408,7 @@ struct CertificatesView: View {
                     }.buttonStyle(.plain).glass(22).disabled(!apple.isLoggedIn)
                     if apple.hasP12 {
                         InfoCard(title: "p12 password", value: apple.p12Password)
-                        ShareLink(item: apple.p12URL) {
+                        Button { FileShare.present(apple.p12URL) } label: {
                             Label("Export .p12", systemImage: "square.and.arrow.up")
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
                         }.buttonStyle(.plain).glass(22)
@@ -537,8 +539,8 @@ struct SignView: View {
                     PrimaryButton(title: busy ? "Signing…" : "Sign", busy: busy) { sign() }
                         .disabled(!canSign)
                     if let o = out {
-                        ShareLink(item: o) {
-                            Label("Share signed IPA", systemImage: "square.and.arrow.up")
+                        Button { FileShare.present(o) } label: {
+                            Label("Open signed IPA in… / Share", systemImage: "square.and.arrow.up")
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
                         }.buttonStyle(.plain).glass(22)
                     }
