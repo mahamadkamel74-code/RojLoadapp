@@ -223,6 +223,7 @@ struct InstallView: View {
             let shown = signing ? apple.status : status
             if !shown.isEmpty { Text(shown).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
 
+            SetupCard()
         }
     }
 
@@ -345,6 +346,14 @@ struct ToolsView: View {
     @ObservedObject var apple = AppleService.shared
     @ObservedObject var vpn = VPNMonitor.shared
     @State var sheet: ToolSheet?
+    @State var jitMessage = ""
+
+    func openStikDebug() {
+        guard let url = URL(string: "stikdebug://") else { return }
+        UIApplication.shared.open(url) { ok in
+            DispatchQueue.main.async { jitMessage = ok ? "" : "StikDebug is not installed, or cannot be opened from here." }
+        }
+    }
     var body: some View {
         VStack(spacing: 14) {
             Button { sheet = .sign } label: {
@@ -360,8 +369,12 @@ struct ToolsView: View {
                          text: "Your UDID, and the pairing file if you have one",
                          badge: apple.udid.isEmpty ? "Add UDID" : "Ready")
             }.buttonStyle(.plain)
-            ToolCard(icon: "bolt.fill", title: "JIT",
-                     text: vpn.on ? "Enable JIT for your apps (VPN is on)" : "Needs LocalDevVPN running. Turn it on first.")
+            Button { openStikDebug() } label: {
+                ToolCard(icon: "bolt.fill", title: "JIT",
+                         text: vpn.on ? "Opens StikDebug, which enables JIT for your apps" : "Needs LocalDevVPN running. Turn it on first.",
+                         badge: vpn.on ? "Open" : "VPN off")
+            }.buttonStyle(.plain)
+            if !jitMessage.isEmpty { Text(jitMessage).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
         }
         .sheet(item: $sheet) { s in
             switch s {
@@ -424,6 +437,26 @@ struct PairingView: View {
                             .padding(14).glass(16)
                         PrimaryButton(title: "Save UDID") { apple.setUDID(typed); typed = "" }
                             .disabled(typed.isEmpty)
+                    }.padding(18).glass()
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Find it on my Apple ID").font(.footnote).foregroundStyle(.secondary)
+                        Text("If this device was ever signed in with your Apple ID (for example in SideInstaller), Apple already knows its UDID. No pairing file needed.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        PrimaryButton(title: "Find my device", busy: apple.busy) {
+                            Task { await apple.loadTeamDevices() }
+                        }.disabled(apple.busy || !apple.isLoggedIn)
+                        ForEach(apple.teamDevices) { d in
+                            Button { apple.setUDID(d.id) } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(d.name).font(.subheadline.weight(.semibold))
+                                        Text(d.id).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if apple.udid == d.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                                }.padding(12)
+                            }.buttonStyle(.plain).glass(16)
+                        }
                     }.padding(18).glass()
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Detect automatically").font(.footnote).foregroundStyle(.secondary)
