@@ -359,3 +359,33 @@ func signIPAWithAppleID(_ ipa: URL) async throws -> URL {
     SignedStore.shared.add(from: out, name: b.name, bundleID: b.bundleID, viaAppleID: true)
     return out
 }
+
+
+// MARK: - Setup checklist (Install tab)
+struct SetupCard: View {
+    @ObservedObject var apple = AppleService.shared
+    @ObservedObject var vpn = VPNMonitor.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Setup").font(.footnote).foregroundStyle(.secondary)
+            row("Apple ID", apple.isLoggedIn ? apple.appleID : "Tap the button at the top right", apple.isLoggedIn)
+            row("Device", apple.udid.isEmpty ? "Found by itself when you sign, or use Tools > Device" : "UDID saved", !apple.udid.isEmpty)
+            row("Certificate", apple.hasP12 ? "Ready" : "Made automatically when you sign", apple.hasP12)
+            row("LocalDevVPN", vpn.on ? "A VPN is running" : "Only needed for JIT and installing", vpn.on)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(18).glass()
+    }
+
+    func row(_ title: String, _ detail: String, _ ok: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed")
+                .font(.title3).foregroundStyle(ok ? Color.green : Color.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer()
+        }
+    }
+}
