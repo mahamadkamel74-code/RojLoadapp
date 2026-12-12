@@ -388,6 +388,7 @@ struct ToolsView: View {
 
 struct CertificatesView: View {
     @ObservedObject var apple = AppleService.shared
+    @State var showAll = false
     var body: some View {
         ZStack {
             BackgroundView()
@@ -399,6 +400,10 @@ struct CertificatesView: View {
                     PrimaryButton(title: apple.hasP12 ? "Check certificate" : "Create certificate", busy: apple.busy) {
                         Task { await apple.ensureCertificate(force: false) }
                     }.disabled(!apple.isLoggedIn || apple.busy)
+                    Button { showAll = true } label: {
+                        Label("All certificates on my Apple ID", systemImage: "list.bullet.rectangle")
+                            .frame(maxWidth: .infinity).padding(.vertical, 14)
+                    }.buttonStyle(.plain).glass(22).disabled(!apple.isLoggedIn)
                     if apple.hasP12 {
                         InfoCard(title: "p12 password", value: apple.p12Password)
                         ShareLink(item: apple.p12URL) {
@@ -416,6 +421,7 @@ struct CertificatesView: View {
                 }.padding(20)
             }
         }
+        .sheet(isPresented: $showAll) { CertificatePicker() }
     }
 }
 
