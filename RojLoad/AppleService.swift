@@ -319,6 +319,47 @@ final class AppleService: ObservableObject {
         } catch { status = "Error: \(error.localizedDescription)" }
     }
 
+    // MARK: Prepare Apple ID signing
+    /// Prepares the certificate and a provisioning profile already imported into
+    /// the app's Documents directory. The profile is passed unchanged to zsign.
+    func prepareSigning(ipa: URL) async throws -> SigningBundle {
+        guard isLoggedIn else {
+            throw AppleError.msg("Sign in with your Apple ID first")
+        }
+
+        let info = try IPAInfo.read(ipa)
+
+        // Create or validate the app's RojLoad signing certificate.
+        if !hasP12 || !FileManager.default.fileExists(atPath: p12URL.path) {
+            await ensureCertificate(force: false)
+        }
+
+        guard hasP12,
+              FileManager.default.fileExists(atPath: p12URL.path),
+              !p12Password.isEmpty else {
+            throw AppleError.msg("The signing certificate is not ready. Open Certificates and create/check it first.")
+        }
+
+        // AltSign profile-generation/fetching is not implemented in the supplied
+        // project files. Use a profile the user has already placed in Documents.
+        let profileCandidates = (try? FileManager.default.contentsOfDirectory(
+            at: docs,
+            includingPropertiesForKeys: nil
+        ))?.filter { $0.pathExtension.lowercased() == "mobileprovision" } ?? []
+
+        guard let profile = profileCandidates.first else {
+            throw AppleError.msg("No provisioning profile was found. Add a .mobileprovision file to the app's Documents folder, then try signing again.")
+        }
+
+        return SigningBundle(
+            name: info.name,
+            p12: p12URL,
+            password: p12Password,
+            profile: profile,
+            bundleID: info.bundleID
+        )
+    }
+
     // MARK: UDID typed by hand (signing only needs this, not a pairing file)
     func setUDID(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
