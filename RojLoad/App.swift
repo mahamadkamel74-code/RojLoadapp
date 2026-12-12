@@ -26,12 +26,9 @@ extension View {
     func glass(_ radius: CGFloat = 24) -> some View { modifier(GlassModifier(radius: radius)) }
 }
 
-let sunGradient = LinearGradient(colors: [Color(red: 1, green: 0.72, blue: 0.2),
-                                          Color(red: 1, green: 0.35, blue: 0.25)],
-                                 startPoint: .topLeading, endPoint: .bottomTrailing)
-
 // MARK: - Background
 struct BackgroundView: View {
+    @ObservedObject var theme = Theme.shared
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(red: 0.04, green: 0.05, blue: 0.14),
@@ -63,23 +60,41 @@ enum AppTab: String, CaseIterable {
 struct RootView: View {
     @State var tab: AppTab = .install
     @State var showAccount = false
+    @State var showSettings = false
     @StateObject var apple = AppleService.shared
+    @StateObject var theme = Theme.shared
 
     var body: some View {
+        ZStack { content.id(theme.rev) }
+            .sheet(isPresented: $showAccount) { AccountView() }
+            .sheet(isPresented: $showSettings) { SettingsView() }
+            .alert("Verification code", isPresented: $apple.askCode) {
+                TextField("6 digits", text: $apple.codeInput).keyboardType(.numberPad)
+                Button("Verify") { apple.submitCode() }
+                Button("Cancel", role: .cancel) { apple.cancelCode() }
+            } message: { Text("Apple sent a code to your other devices.") }
+    }
+
+    var content: some View {
         ZStack {
             BackgroundView()
             VStack(spacing: 0) {
-                HStack {
+                HStack(spacing: 8) {
                     Text("RojLoad").font(.title2.bold())
                     Spacer()
+                    VPNPill()
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape.fill").font(.title3)
+                            .frame(width: 44, height: 40).glass(22)
+                    }.buttonStyle(.plain)
                     Button { showAccount = true } label: {
                         HStack(spacing: 8) {
                             Circle().fill(apple.isLoggedIn ? Color.green : Color.orange).frame(width: 8, height: 8)
                             Text(apple.isLoggedIn ? apple.appleID : "Sign in")
-                                .font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 160)
+                                .font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 140)
                             Image(systemName: "person.crop.circle.fill").font(.title3)
                         }
-                        .padding(.horizontal, 14).padding(.vertical, 10).glass(22)
+                        .padding(.horizontal, 12).padding(.vertical, 10).glass(22)
                     }.buttonStyle(.plain)
                 }
                 .padding(.horizontal, 20).padding(.top, 8)
@@ -89,7 +104,6 @@ struct RootView: View {
             }
             VStack { Spacer(); TabBarView(tab: $tab) }
         }
-        .sheet(isPresented: $showAccount) { AccountView() }
     }
 
     @ViewBuilder var screen: some View {
@@ -113,7 +127,7 @@ struct TabBarView: View {
                         Text(t.rawValue).font(.caption2)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
-                    .foregroundStyle(tab == t ? Color.orange : Color.white.opacity(0.7))
+                    .foregroundStyle(tab == t ? Theme.shared.c1 : Color.white.opacity(0.7))
                     .background(tab == t ? Color.white.opacity(0.10) : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }.buttonStyle(.plain)
@@ -142,14 +156,13 @@ struct InstallView: View {
     @State var status = ""
     @State var busy = false
     @State var fileURL: URL?
-    @State var picking = false
 
     var body: some View {
         VStack(spacing: 16) {
             ZStack {
                 RoundedRectangle(cornerRadius: 30, style: .continuous).fill(sunGradient)
                 Image(systemName: "sun.max.fill").font(.system(size: 52)).foregroundStyle(.white)
-            }.frame(width: 100, height: 100).shadow(color: .orange.opacity(0.5), radius: 24)
+            }.frame(width: 100, height: 100).shadow(color: Theme.shared.c1.opacity(0.5), radius: 24)
 
             Text("Sideload anything").font(.title.bold())
 
@@ -160,7 +173,7 @@ struct InstallView: View {
                         Button { choice = c } label: {
                             Text(c.rawValue).font(.subheadline.weight(.medium))
                                 .padding(.vertical, 10).frame(maxWidth: .infinity)
-                                .background(choice == c ? Color.orange.opacity(0.35) : Color.white.opacity(0.06),
+                                .background(choice == c ? Theme.shared.c1.opacity(0.35) : Color.white.opacity(0.06),
                                             in: Capsule())
                         }.buttonStyle(.plain)
                     }
@@ -180,7 +193,7 @@ struct InstallView: View {
                 .background(sunGradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             }.buttonStyle(.plain).disabled(busy)
 
-            Button { picking = true } label: {
+            Button { DocPicker.present { importFile($0) } } label: {
                 Label("Choose my own .ipa", systemImage: "doc.badge.plus")
                     .frame(maxWidth: .infinity).padding(.vertical, 14)
             }.buttonStyle(.plain).glass(22)
@@ -195,19 +208,17 @@ struct InstallView: View {
             if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.secondary) }
 
         }
-        .fileImporter(isPresented: $picking,
-                      allowedContentTypes: [.item]) { r in
-            if case .success(let u) = r {
-                let ok = u.startAccessingSecurityScopedResource()
-                defer { if ok { u.stopAccessingSecurityScopedResource() } }
-                let dst = FileManager.default.temporaryDirectory.appendingPathComponent(u.lastPathComponent)
-                try? FileManager.default.removeItem(at: dst)
-                do {
-                    try FileManager.default.copyItem(at: u, to: dst)
-                    fileURL = dst; status = "Ready: \(u.lastPathComponent)"
-                } catch { status = "Error: \(error.localizedDescription)" }
-            }
-        }
+    }
+
+    func importFile(_ u: URL) {
+        let ok = u.startAccessingSecurityScopedResource()
+        defer { if ok { u.stopAccessingSecurityScopedResource() } }
+        let dst = FileManager.default.temporaryDirectory.appendingPathComponent(u.lastPathComponent)
+        if dst != u { try? FileManager.default.removeItem(at: dst) }
+        do {
+            if dst != u { try FileManager.default.copyItem(at: u, to: dst) }
+            fileURL = dst; status = "Ready: \(u.lastPathComponent)"
+        } catch { status = "Error: \(error.localizedDescription)" }
     }
 
     @MainActor
@@ -236,35 +247,6 @@ struct InstallView: View {
 }
 
 // MARK: - My apps
-struct AppsView: View {
-    var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "square.grid.2x2").font(.system(size: 44)).foregroundStyle(.orange)
-            Text("No apps yet").font(.title3.bold())
-            Text("Apps installed by RojLoad and their 7-day timers will show here.")
-                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity).padding(30).glass(28)
-    }
-}
-
-// MARK: - About (Added missing view)
-struct AboutView: View {
-    var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "info.circle.fill").font(.system(size: 54)).foregroundStyle(.orange)
-            Text("RojLoad").font(.largeTitle.bold())
-            Text("Version 1.0.0").font(.subheadline).foregroundStyle(.secondary)
-            Text("A lightweight sideloading utility to sign and install IPAs using your Apple ID directly on your device.")
-                .font(.body).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                .padding(.horizontal, 20).padding(.top, 10)
-            Spacer()
-            Text("Built with AltSign & zsign").font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(30).glass(28).padding(.top, 40)
-    }
-}
-
 // MARK: - Shared pieces
 struct SheetHeader: View {
     let title: String
@@ -334,6 +316,7 @@ enum ToolSheet: String, Identifiable {
 
 struct ToolsView: View {
     @ObservedObject var apple = AppleService.shared
+    @ObservedObject var vpn = VPNMonitor.shared
     @State var sheet: ToolSheet?
     var body: some View {
         VStack(spacing: 14) {
@@ -350,62 +333,14 @@ struct ToolsView: View {
                          text: "Your UDID, and the pairing file if you have one",
                          badge: apple.udid.isEmpty ? "Add UDID" : "Ready")
             }.buttonStyle(.plain)
-            ToolCard(icon: "bolt.fill", title: "JIT", text: "Enable JIT for your apps")
+            ToolCard(icon: "bolt.fill", title: "JIT",
+                     text: vpn.on ? "Enable JIT for your apps (VPN is on)" : "Needs LocalDevVPN running. Turn it on first.")
         }
         .sheet(item: $sheet) { s in
             switch s {
             case .sign: SignView()
             case .certs: CertificatesView()
             case .pairing: PairingView()
-            }
-        }
-    }
-}
-
-// MARK: - Sign View (Added missing view)
-struct SignView: View {
-    @Environment(\.dismiss) var dismiss
-    @State var picking = false
-    @State var status = ""
-    @State var busy = false
-
-    var body: some View {
-        ZStack {
-            BackgroundView()
-            ScrollView {
-                VStack(spacing: 14) {
-                    SheetHeader(title: "Sign IPA")
-                    Text("Select an IPA to sign with your Apple ID certificate. It will be saved to your Files.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    
-                    Button { picking = true } label: {
-                        Label("Select IPA", systemImage: "doc.badge.plus")
-                            .frame(maxWidth: .infinity).padding(.vertical, 14)
-                    }.buttonStyle(.plain).glass(22).disabled(busy)
-
-                    if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.secondary) }
-                }.padding(20)
-            }
-        }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { r in
-            if case .success(let u) = r {
-                let ok = u.startAccessingSecurityScopedResource()
-                defer { if ok { u.stopAccessingSecurityScopedResource() } }
-                let dst = FileManager.default.temporaryDirectory.appendingPathComponent(u.lastPathComponent)
-                do {
-                    try? FileManager.default.removeItem(at: dst)
-                    try FileManager.default.copyItem(at: u, to: dst)
-                    busy = true; status = "Signing..."
-                    Task {
-                        do {
-                            let _ = try await AppleService.shared.prepareSigning(ipa: dst)
-                            status = "Signed successfully (placeholder)"
-                        } catch {
-                            status = "Error: \(error.localizedDescription)"
-                        }
-                        busy = false
-                    }
-                } catch { status = "Error copying file: \(error.localizedDescription)" }
             }
         }
     }
@@ -446,7 +381,6 @@ struct CertificatesView: View {
 
 struct PairingView: View {
     @ObservedObject var apple = AppleService.shared
-    @State var picking = false
     @State var typed = ""
     var body: some View {
         ZStack {
@@ -468,7 +402,7 @@ struct PairingView: View {
                         Text("Pairing file (optional)").font(.footnote).foregroundStyle(.secondary)
                         Text("Needed later for JIT and installing. iOS cannot make it on the device itself, so import the one made on a computer. It also fills in the UDID.")
                             .font(.caption).foregroundStyle(.secondary)
-                        Button { picking = true } label: {
+                        Button { DocPicker.present { apple.importPairing($0) } } label: {
                             Label("Import pairing file", systemImage: "doc.badge.plus")
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
                         }.buttonStyle(.plain).glass(22)
@@ -477,9 +411,154 @@ struct PairingView: View {
                 }.padding(20)
             }
         }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { r in
-            if case .success(let u) = r { apple.importPairing(u) }
+    }
+}
+
+// MARK: - zsign
+func runZsign(_ args: [String]) -> Int32 {
+    var cargs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
+    cargs.append(nil)
+    defer { for p in cargs { free(p) } }
+    return rj_zsign(Int32(args.count), &cargs)
+}
+
+struct SignView: View {
+    enum Kind { case ipa, p12, prov }
+    @State var ipa: URL?
+    @State var p12: URL?
+    @State var prov: URL?
+    @State var password = ""
+    @State var status = ""
+    @State var busy = false
+    @State var out: URL?
+    @State var useAppleID = true
+    @ObservedObject var apple = AppleService.shared
+
+    var canSign: Bool {
+        if busy || ipa == nil { return false }
+        return useAppleID ? apple.isLoggedIn : (p12 != nil && prov != nil)
+    }
+
+    var body: some View {
+        ZStack {
+            BackgroundView()
+            ScrollView {
+                VStack(spacing: 14) {
+                    SheetHeader(title: "Sign IPA")
+                    Picker("Mode", selection: $useAppleID) {
+                        Text("Apple ID").tag(true); Text("My p12").tag(false)
+                    }.pickerStyle(.segmented)
+                    pickRow("IPA file", ipa, .ipa)
+                    if useAppleID {
+                        Text(apple.isLoggedIn
+                             ? "Uses the certificate and profile from \(apple.appleID). The bundle ID gets your team ID added to the end."
+                             : "Sign in with your Apple ID first (button at the top right).")
+                            .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    } else {
+                        pickRow("Certificate (.p12)", p12, .p12)
+                        pickRow("Profile (.mobileprovision)", prov, .prov)
+                        SecureField("p12 password", text: $password)
+                            .padding(16).glass(20)
+                    }
+                    PrimaryButton(title: busy ? "Signing…" : "Sign", busy: busy) { sign() }
+                        .disabled(!canSign)
+                    if let o = out {
+                        ShareLink(item: o) {
+                            Label("Share signed IPA", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        }.buttonStyle(.plain).glass(22)
+                    }
+                    let shown = (busy && useAppleID) ? apple.status : status
+                    if !shown.isEmpty { Text(shown).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
+                }
+                .padding(20)
+            }
         }
+    }
+
+    func pickRow(_ title: String, _ url: URL?, _ k: Kind) -> some View {
+        Button {
+            DocPicker.present { u in
+                if let c = copyIn(u) {
+                    switch k {
+                    case .ipa: ipa = c
+                    case .p12: p12 = c
+                    case .prov: prov = c
+                    }
+                }
+            }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.headline)
+                    Text(url?.lastPathComponent ?? "Tap to choose").font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: url == nil ? "plus.circle" : "checkmark.circle.fill")
+                    .foregroundStyle(url == nil ? Color.white : Color.green)
+            }
+            .padding(16)
+        }.buttonStyle(.plain).glass(20)
+    }
+
+    func copyIn(_ u: URL) -> URL? {
+        let ok = u.startAccessingSecurityScopedResource()
+        defer { if ok { u.stopAccessingSecurityScopedResource() } }
+        let dst = FileManager.default.temporaryDirectory.appendingPathComponent(u.lastPathComponent)
+        if dst == u { return u }
+        try? FileManager.default.removeItem(at: dst)
+        do { try FileManager.default.copyItem(at: u, to: dst); return dst }
+        catch { status = "Error: \(error.localizedDescription)"; return nil }
+    }
+
+    func sign() {
+        guard let ipa = ipa else { return }
+        busy = true; status = "Signing…"; out = nil
+        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("signed-" + ipa.lastPathComponent)
+        try? FileManager.default.removeItem(at: outURL)
+        if useAppleID {
+            Task { @MainActor in
+                do {
+                    let b = try await AppleService.shared.prepareSigning(ipa: ipa)
+                    busy = true; status = "Signing…"
+                    run(["zsign", "-k", b.p12.path, "-p", b.password, "-m", b.profile.path,
+                         "-b", b.bundleID, "-o", outURL.path, ipa.path], outURL,
+                        name: b.name, bundle: b.bundleID, apple: true)
+                } catch { busy = false; status = "Error: \(error.localizedDescription)" }
+            }
+        } else {
+            guard let p12 = p12, let prov = prov else { busy = false; return }
+            let info = try? IPAInfo.read(ipa)
+            run(["zsign", "-k", p12.path, "-p", password, "-m", prov.path, "-o", outURL.path, ipa.path], outURL,
+                name: info?.name ?? ipa.deletingPathExtension().lastPathComponent,
+                bundle: info?.bundleID ?? "", apple: false)
+        }
+    }
+
+    func run(_ args: [String], _ outURL: URL, name: String, bundle: String, apple: Bool) {
+        DispatchQueue.global().async {
+            let code = runZsign(args)
+            DispatchQueue.main.async {
+                busy = false
+                if code == 0 && FileManager.default.fileExists(atPath: outURL.path) {
+                    out = outURL; status = "Signed. Saved in My apps."
+                    SignedStore.shared.add(from: outURL, name: name, bundleID: bundle, viaAppleID: apple)
+                } else { status = "Failed (code \(code))" }
+            }
+        }
+    }
+}
+
+// MARK: - About
+struct AboutView: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            Text("RojLoad").font(.largeTitle.bold())
+            Text("Version 1.0").foregroundStyle(.secondary)
+            Text("A sideloader with a glass design. Sign in with your Apple ID, get a certificate and sign your apps.")
+                .multilineTextAlignment(.center).font(.footnote).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity).padding(30).glass(28)
     }
 }
 
@@ -527,18 +606,18 @@ struct AccountView: View {
                             Image(systemName: "chevron.right").foregroundStyle(.secondary)
                         }.padding(16)
                     }.buttonStyle(.plain).glass(20)
-                    if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary) }
+                    if !apple.status.isEmpty {
+                        Text(apple.status).font(.footnote).textSelection(.enabled)
+                            .foregroundStyle(apple.status.hasPrefix("Error") ? Color.red : Color.secondary)
+                            .multilineTextAlignment(.center)
+                    }
                 }.padding(20)
             }
         }
         .sheet(isPresented: $showAnisette) { AnisetteView() }
-        .alert("Verification code", isPresented: $apple.askCode) {
-            TextField("6 digits", text: $apple.codeInput).keyboardType(.numberPad)
-            Button("Verify") { apple.submitCode() }
-            Button("Cancel", role: .cancel) { apple.cancelCode() }
-        } message: { Text("Apple sent a code to your other devices.") }
     }
 }
+
 
 // MARK: - Anisette server picker
 struct AnisetteView: View {
@@ -548,9 +627,12 @@ struct AnisetteView: View {
     @State var saved: [String] = UserDefaults.standard.stringArray(forKey: "anisetteSaved") ?? []
 
     var all: [String] {
-        var l = [AppleService.defaultAnisette]
+        var l = AppleService.presetServers.map { $0.url }
         for s in saved where !l.contains(s) { l.append(s) }
         return l
+    }
+    func label(_ url: String) -> String {
+        AppleService.presetServers.first { $0.url == url }.map { "\($0.name)  ·  \($0.url)" } ?? url
     }
 
     func persist() { UserDefaults.standard.set(saved, forKey: "anisetteSaved") }
@@ -567,13 +649,13 @@ struct AnisetteView: View {
                         ForEach(all, id: \.self) { url in
                             Button { current = url } label: {
                                 HStack {
-                                    Text(url).font(.subheadline).lineLimit(1)
+                                    Text(label(url)).font(.subheadline).lineLimit(2)
                                     Spacer()
                                     if current == url { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
                                 }.padding(16)
                             }.buttonStyle(.plain)
                             .contextMenu {
-                                if url != AppleService.defaultAnisette {
+                                if !AppleService.presetServers.contains(where: { $0.url == url }) {
                                     Button("Remove", role: .destructive) {
                                         saved.removeAll { $0 == url }; persist()
                                         if current == url { current = AppleService.defaultAnisette }
