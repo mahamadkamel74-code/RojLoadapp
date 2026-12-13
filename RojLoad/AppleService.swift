@@ -928,7 +928,7 @@ final class AppleService: ObservableObject {
                 )
             }
 
-            let remote: [ALTCertificate] = try await call {
+            let remote: [ALTX509Certificate] = try await call {
                 ALTAppleAPI.shared.fetchCertificates(
                     for: team,
                     session: session,
@@ -1034,7 +1034,7 @@ final class AppleService: ObservableObject {
                 )
             }
 
-            let remote: [ALTCertificate] = try await call {
+            let remote: [ALTX509Certificate] = try await call {
                 ALTAppleAPI.shared.fetchCertificates(
                     for: team,
                     session: session,
@@ -1330,7 +1330,7 @@ final class AppleService: ObservableObject {
         // Check whether the local certificate is still valid.
         status = "Checking certificate…"
 
-        let remote: [ALTCertificate] = try await call {
+        let remote: [ALTX509Certificate] = try await call {
             ALTAppleAPI.shared.fetchCertificates(
                 for: team,
                 session: session,
@@ -1477,7 +1477,7 @@ final class AppleService: ObservableObject {
                 )
             }
 
-            let remote: [ALTCertificate] = try await call {
+            let remote: [ALTX509Certificate] = try await call {
                 ALTAppleAPI.shared.fetchCertificates(
                     for: team,
                     session: session,
@@ -1533,7 +1533,7 @@ final class AppleService: ObservableObject {
                 )
             }
 
-            let remote: [ALTCertificate] = try await call {
+            let remote: [ALTX509Certificate] = try await call {
                 ALTAppleAPI.shared.fetchCertificates(
                     for: team,
                     session: session,
