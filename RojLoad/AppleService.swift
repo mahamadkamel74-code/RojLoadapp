@@ -8,6 +8,7 @@ import Foundation
 import Security
 import UIKit
 import Compression
+import SwiftUI
 import AltSign
 
 enum AppleError: LocalizedError {
@@ -146,11 +147,49 @@ final class AppleService: ObservableObject {
     func submitCode() { codeCont?.resume(returning: codeInput); codeCont = nil }
     func cancelCode() { codeCont?.resume(returning: nil); codeCont = nil }
 
-    // MARK: anisette server
-    // The list now lives in AnisettePool.swift (SideStore's official list). "SideStore (New)" is first.
-    static let defaultAnisette = "https://new.ani.sidestore.io"
-    static let presetServers: [(name: String, url: String)] =
-        AnisettePool.servers.map { (name: $0.name, url: $0.url) }
+    // MARK: anisette server (you choose it, RojLoad never switches it by itself)
+    static let defaultAnisette = "https://ani.sidestore.io"
+    // From SideStore's official anisette-servers list (github.com/SideStore/anisette-servers)
+    static let presetServers: [(name: String, url: String)] = [
+        ("SideStore", "https://ani.sidestore.io"),
+        ("SideStore (new, Mac anisette)", "https://new.ani.sidestore.io"),
+        ("SideStore (.app)", "https://ani.sidestore.app"),
+        ("SideStore (.zip)", "https://ani.sidestore.zip"),
+        ("SideStore (.xyz)", "https://ani.846969.xyz"),
+        ("SideStore (Windows)", "https://win.ani.sidestore.io"),
+        ("jkcoxson", "https://ani.jkcoxson.com"),
+        ("nythepegasus", "https://ani.npeg.us"),
+        ("Macley / WE. Studio", "https://anisette.wedotstud.io"),
+        ("SteX", "https://ani.xu30.top"),
+        ("owoellen", "https://ani.owoellen.rocks"),
+        ("iDH Server", "https://ani.idevicehacked.com"),
+        ("neoarz", "https://ani.neoarz.com"),
+        ("Jayden", "https://ani.jaydenha.uk"),
+        ("crystall1nedev", "https://anisette.crystall1ne.dev"),
+        ("sjwon0368", "https://ani.sjwon0368.dpdns.org"),
+        ("uwucloud", "https://ani.uwucloud.fun")
+    ]
+
+    // MARK: Mac model (the "client info" Apple sees together with the anisette data)
+    static let macModels = [
+        "MacBookPro11,5", "MacBookPro13,2", "MacBookPro14,1", "MacBookPro15,1", "MacBookPro16,1",
+        "MacBookPro17,1", "MacBookPro18,3", "MacBookAir8,1", "MacBookAir9,1", "MacBookAir10,1",
+        "iMac20,1", "iMac21,1", "Macmini8,1", "Macmini9,1", "MacPro7,1"
+    ]
+
+    /// The server's own client info is used, unless you set a Mac model or a full client info in the settings.
+    static func clientInfo(_ fromServer: String) -> String {
+        let d = UserDefaults.standard
+        let full = (d.string(forKey: "clientInfoOverride") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !full.isEmpty { return full }
+        let model = (d.string(forKey: "macModel") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if model.isEmpty { return fromServer }
+        if fromServer.hasPrefix("<"), let end = fromServer.firstIndex(of: ">") {
+            return "<\(model)>" + String(fromServer[fromServer.index(after: end)...])
+        }
+        return "<\(model)> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.dt.Xcode/3594.4.19)>"
+    }
+
     @Published var anisetteStatus = ""
 
     func testAnisette(_ text: String) async {
@@ -199,48 +238,15 @@ final class AppleService: ObservableObject {
                                routingInfo: UInt64(j["X-Apple-I-MD-RINFO"] ?? "0") ?? 0,
                                deviceUniqueIdentifier: j["X-Mme-Device-Id"] ?? "",
                                deviceSerialNumber: j["X-Apple-I-SRL-NO"] ?? "0",
-                               deviceDescription: j["X-MMe-Client-Info"] ?? "",
+                               deviceDescription: AppleService.clientInfo(j["X-MMe-Client-Info"] ?? ""),
                                date: date,
                                locale: .current,
                                timeZone: .current)
     }
 
     // MARK: sign in / out
-    /// Tries the anisette servers one after another and keeps the one that works.
+    /// Full login (anisette -> Apple -> team) with the server you chose. Asks for the 2FA code when Apple wants one.
     private func authenticate(appleID: String, password: String) async throws {
-        let verified = (Keychain.get("applePassword") == password)   // this password already worked before
-        let maxAccountTries = verified ? 3 : 2                          // never hammer Apple with a possibly wrong password
-        let urls = await AnisettePool.candidates()
-        var accountTries = 0
-        var tried = 0
-        var lastError: Error = AppleError.msg("No anisette server answered")
-        for u in urls {
-            if tried >= 8 { break }
-            tried += 1
-            status = "Trying anisette server \(tried)…"
-            UserDefaults.standard.set(u, forKey: "anisetteURL")
-            do {
-                try await authenticateOnce(appleID: appleID, password: password)
-                AnisettePool.remember(u)
-                return
-            } catch {
-                lastError = error
-                if AnisettePool.isAccountError(error) {
-                    accountTries += 1
-                    if accountTries >= maxAccountTries { break }
-                } else if !AnisettePool.isAnisetteError(error) {
-                    throw error   // 2FA cancelled, no developer team...: another server will not help
-                }
-            }
-        }
-        if AnisettePool.isAccountError(lastError) {
-            throw AppleError.msg("Apple rejected the Apple ID information on \(accountTries) server(s) (-20970). Check the email and password: sign out, then sign in again.")
-        }
-        throw lastError
-    }
-
-    /// One full login (anisette -> Apple -> team). Asks for the 2FA code when Apple wants one.
-    private func authenticateOnce(appleID: String, password: String) async throws {
         status = "Contacting anisette server…"
         let anisette = try await fetchAnisette()
         status = "Contacting Apple…"
@@ -274,8 +280,18 @@ final class AppleService: ObservableObject {
         try await authenticate(appleID: appleID, password: pw)
     }
 
+    private var lastTry: (id: String, pw: String)?
+
+    static func looksLikeLoginProblem(_ e: Error) -> Bool {
+        let m = e.localizedDescription.lowercased()
+        for k in ["anisette", "-20970", "-20101", "entered incorrectly", "-80043", "-80044", "-80045", "-80046",
+                  "cannot be completed at this time"] where m.contains(k) { return true }
+        return false
+    }
+
     func signIn(appleID: String, password: String) async {
         busy = true; status = "Signing in…"
+        lastTry = (appleID, password)      // only in memory, so you can retry after changing the server / Mac model
         defer { busy = false }
         do {
             try await authenticate(appleID: appleID, password: password)
@@ -283,7 +299,44 @@ final class AppleService: ObservableObject {
             UserDefaults.standard.set(appleID, forKey: "appleID")
             Keychain.set("applePassword", password)   // lets RojLoad log in again by itself
             isLoggedIn = true; status = "Signed in"
+        } catch {
+            status = "Error: \(error.localizedDescription)"
+            if AppleService.looksLikeLoginProblem(error) { presentAnisetteSettings() }
+        }
+    }
+
+    /// Tries to sign in again (after you changed the server or the Mac model).
+    func testLogin() async {
+        busy = true; status = "Trying to sign in…"
+        defer { busy = false }
+        do {
+            lastAuth = nil; session = nil
+            if Keychain.get("applePassword") == nil, let t = lastTry {
+                try await authenticate(appleID: t.id, password: t.pw)
+                self.appleID = t.id
+                UserDefaults.standard.set(t.id, forKey: "appleID")
+                Keychain.set("applePassword", t.pw)
+                isLoggedIn = true
+            } else {
+                try await freshSession()
+                isLoggedIn = true
+            }
+            status = "Signed in. This server and Mac model work."
         } catch { status = "Error: \(error.localizedDescription)" }
+    }
+
+    /// Opens the anisette / Mac model settings on top of whatever is showing.
+    func presentAnisetteSettings() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        guard var top = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
+                ?? scene?.windows.first?.rootViewController else { return }
+        while let p = top.presentedViewController { top = p }
+        if top is UIHostingController<AnisetteSettingsView> { return }
+        let vc = UIHostingController(rootView: AnisetteSettingsView())
+        vc.overrideUserInterfaceStyle = .dark
+        vc.modalPresentationStyle = .pageSheet
+        top.present(vc, animated: true)
     }
 
     func signOut() {
