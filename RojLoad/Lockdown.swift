@@ -3,6 +3,20 @@ import Network
 
 /// Asks this device's own lockdownd for its UDID through LocalDevVPN (10.7.0.1).
 /// lockdownd answers "UniqueDeviceID" even before a pairing session starts.
+private final class LockdownCompletionGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard !completed else { return false }
+        completed = true
+        return true
+    }
+}
+
 enum Lockdown {
     static func uniqueDeviceID(host: String = "10.7.0.1", port: UInt16 = 62078) async throws -> String {
         guard let p = NWEndpoint.Port(rawValue: port) else { throw AppleError.msg("Bad port") }
@@ -12,21 +26,38 @@ enum Lockdown {
 
         // 1. connect (6 second limit)
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            var done = false
+            let gate = LockdownCompletionGate()
+
             conn.stateUpdateHandler = { state in
-                guard !done else { return }
                 switch state {
-                case .ready: done = true; cont.resume()
-                case .failed(let e): done = true; cont.resume(throwing: e)
-                case .cancelled: done = true; cont.resume(throwing: AppleError.msg("Connection cancelled"))
-                case .waiting(let e): // no route, e.g. VPN is off
-                    done = true; conn.cancel(); cont.resume(throwing: e)
-                default: break
+                case .ready:
+                    guard gate.claim() else { return }
+                    cont.resume()
+
+                case .failed(let error):
+                    guard gate.claim() else { return }
+                    cont.resume(throwing: error)
+
+                case .cancelled:
+                    guard gate.claim() else { return }
+                    cont.resume(throwing: AppleError.msg("Connection cancelled"))
+
+                case .waiting(let error): // no route, e.g. VPN is off
+                    guard gate.claim() else { return }
+                    conn.cancel()
+                    cont.resume(throwing: error)
+
+                default:
+                    break
                 }
             }
+
             conn.start(queue: queue)
+
             queue.asyncAfter(deadline: .now() + 6) {
-                if !done { done = true; conn.cancel(); cont.resume(throwing: AppleError.msg("Timed out")) }
+                guard gate.claim() else { return }
+                conn.cancel()
+                cont.resume(throwing: AppleError.msg("Timed out"))
             }
         }
 
