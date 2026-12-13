@@ -1,8 +1,10 @@
 
 import Foundation
 
-/// Anisette servers. The user chooses the server manually.
+/// Anisette servers — manual selection only.
+/// No automatic server selection and no fallback.
 enum AnisettePool {
+
     struct Server {
         let name: String
         let url: String
@@ -35,85 +37,141 @@ enum AnisettePool {
         let note: String
     }
 
-    /// Manual server test.
-    static func probe(_ url: String, timeout: TimeInterval = 6) async -> Probe {
-        guard let u = URL(string: url),
-              u.scheme == "https" || u.scheme == "http" else {
-            return Probe(url: url, ok: false, note: "bad URL")
+    // MARK: - Current manually selected server
+
+    static var selectedServer: String? {
+        let value = (UserDefaults.standard.string(forKey: "anisetteURL") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !value.isEmpty,
+              value.lowercased() != "auto",
+              let url = URL(string: value),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              url.host != nil else {
+            return nil
         }
 
-        var req = URLRequest(url: u)
-        req.timeoutInterval = timeout
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        return value
+    }
+
+    // MARK: - Manual server test
+
+    static func probe(
+        _ url: String,
+        timeout: TimeInterval = 6
+    ) async -> Probe {
+
+        guard let u = URL(string: url),
+              let scheme = u.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              u.host != nil else {
+            return Probe(url: url, ok: false, note: "Invalid URL")
+        }
+
+        var request = URLRequest(url: u)
+        request.timeoutInterval = timeout
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         do {
-            let (d, resp) = try await URLSession.shared.data(for: req)
+            let (data, response) = try await URLSession.shared.data(for: request)
 
-            if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
-                return Probe(url: url, ok: false, note: "HTTP \(h.statusCode)")
+            if let http = response as? HTTPURLResponse,
+               http.statusCode != 200 {
+                return Probe(
+                    url: url,
+                    ok: false,
+                    note: "HTTP \(http.statusCode)"
+                )
             }
 
-            guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                  j["X-Apple-I-MD"] != nil,
-                  j["X-Apple-I-MD-M"] != nil else {
-                return Probe(url: url, ok: false, note: "not anisette JSON")
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  json["X-Apple-I-MD"] != nil,
+                  json["X-Apple-I-MD-M"] != nil else {
+                return Probe(
+                    url: url,
+                    ok: false,
+                    note: "Not anisette JSON"
+                )
             }
 
-            return Probe(url: url, ok: true, note: "ok")
+            return Probe(url: url, ok: true, note: "OK")
+
         } catch {
-            return Probe(url: url, ok: false, note: error.localizedDescription)
+            return Probe(
+                url: url,
+                ok: false,
+                note: error.localizedDescription
+            )
         }
     }
 
-    /// Returns ONLY the server manually selected by the user.
-    /// No automatic server selection and no fallback to other servers.
-    static func candidates() async -> [String] {
-        let saved = (UserDefaults.standard.string(forKey: "anisetteURL") ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    // MARK: - Manual candidates only
 
-        guard !saved.isEmpty, saved.lowercased() != "auto" else {
+    /// Returns only the server selected by the user.
+    /// Never tests or switches to another server automatically.
+    static func candidates() async -> [String] {
+        guard let selected = selectedServer else {
             return []
         }
 
-        return [saved]
+        return [selected]
     }
 
-    /// Save the exact server selected by the user.
+    // MARK: - Save selection
+
+    /// Saves exactly the server selected by the user.
     static func remember(_ url: String) {
-        UserDefaults.standard.set(
-            url.trimmingCharacters(in: .whitespacesAndNewlines),
-            forKey: "anisetteURL"
-        )
+        let cleaned = url.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let parsed = URL(string: cleaned),
+              let scheme = parsed.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              parsed.host != nil else {
+            return
+        }
+
+        UserDefaults.standard.set(cleaned, forKey: "anisetteURL")
     }
 
-    /// Apple said the Apple ID information is wrong (-20970 / -20101).
-    static func isAccountError(_ e: Error) -> Bool {
-        let m = e.localizedDescription.lowercased()
-        return m.contains("-20970")
-            || m.contains("-20101")
-            || m.contains("entered incorrectly")
+    // MARK: - Clear selection
+
+    static func clearSelection() {
+        UserDefaults.standard.removeObject(forKey: "anisetteURL")
     }
 
-    /// Anisette server or identity error.
-    static func isAnisetteError(_ e: Error) -> Bool {
-        let m = e.localizedDescription.lowercased()
+    // MARK: - Error detection
 
-        if m.contains("anisette") {
+    static func isAccountError(_ error: Error) -> Bool {
+        let message = error.localizedDescription.lowercased()
+
+        return message.contains("-20970")
+            || message.contains("-20101")
+            || message.contains("entered incorrectly")
+    }
+
+    static func isAnisetteError(_ error: Error) -> Bool {
+        let message = error.localizedDescription.lowercased()
+
+        if message.contains("anisette") {
             return true
         }
 
-        for code in [
-            "-80043", "-80044", "-80045", "-80046",
-            "(3020)", "(3021)", "503", "429",
-            "timed out", "could not connect",
+        let codes = [
+            "-80043",
+            "-80044",
+            "-80045",
+            "-80046",
+            "(3020)",
+            "(3021)",
+            "503",
+            "429",
+            "timed out",
+            "could not connect",
             "network connection",
             "cannot be completed at this time"
-        ] {
-            if m.contains(code) {
-                return true
-            }
-        }
+        ]
 
-        return false
+        return codes.contains { message.contains($0) }
     }
 }
