@@ -549,7 +549,7 @@ struct SignView: View {
                     } else {
                         pickRow("Certificate (.p12)", p12, .p12)
                         pickRow("Profile (.mobileprovision)", prov, .prov)
-                        SecureField("p12 password", text: $password, prompt: Text("p12 password").foregroundStyle(.secondary))
+                        SecureField("p12 password", text: $password, prompt: Text("p12 password").foregroundColor(Color.secondary))
                             .padding(16).glass(20)
                     }
                     PrimaryButton(title: busy ? "Signing…" : "Sign", busy: busy) { sign() }
