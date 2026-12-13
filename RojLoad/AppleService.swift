@@ -332,8 +332,8 @@ final class AppleService: ObservableObject {
         guard var top = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
                 ?? scene?.windows.first?.rootViewController else { return }
         while let p = top.presentedViewController { top = p }
-        if top is UIHostingController<AnisetteSettingsView> { return }
-        let vc = UIHostingController(rootView: AnisetteSettingsView())
+        if top is UIHostingController<AnisetteView> { return }
+        let vc = UIHostingController(rootView: AnisetteView())
         vc.overrideUserInterfaceStyle = .dark
         vc.modalPresentationStyle = .pageSheet
         top.present(vc, animated: true)
