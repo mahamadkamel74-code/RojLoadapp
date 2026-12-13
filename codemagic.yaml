@@ -1,37 +1,52 @@
-# Codemagic workflow for YOUR FORK of SideStore (put this file in the fork's root, named codemagic.yaml)
-# Steps follow SideStore's own CONTRIBUTING.md / AGENTS.md: submodules, then "make build fakesign ipa".
 workflows:
-  rojload-sidestore:
-    name: RojLoad (SideStore fork)
+  rojload:
+    name: RojLoad
     instance_type: mac_mini_m2
-    max_build_duration: 90
+    max_build_duration: 45
     environment:
       xcode: latest
     scripts:
-      - name: Submodules
+      - name: Make icon
         script: |
-          git submodule update --init --recursive
-          git submodule status
-      - name: Signing config (placeholder, the IPA is fake-signed)
+          pip3 install pillow || pip3 install pillow --break-system-packages
+          python3 make_icon.py
+      - name: Fetch zsign
         script: |
-          [ -f CodeSigning.xcconfig ] || cp CodeSigning.xcconfig.sample CodeSigning.xcconfig
-      - name: Pods (only if the project still uses them)
+          mkdir -p ThirdParty
+          git clone --depth 1 https://github.com/zhlynn/zsign.git ThirdParty/zsign
+          ls ThirdParty/zsign/src ThirdParty/zsign/src/third-party
+      - name: Build OpenSSL for iOS
         script: |
-          if [ -f Podfile ]; then
-            brew list cocoapods >/dev/null 2>&1 || brew install cocoapods
-            pod install
-          fi
-      - name: Build IPA
+          cd ThirdParty
+          git clone --depth 1 --branch openssl-3.3.2 https://github.com/openssl/openssl.git openssl-src
+          cd openssl-src
+          ./Configure ios64-xcrun no-shared no-tests no-apps -miphoneos-version-min=16.0 --prefix="$PWD/../openssl-ios"
+          make -j$(sysctl -n hw.ncpu)
+          make install_sw
+      - name: Generate project
+        script: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build unsigned IPA
         script: |
           set -o pipefail
-          make build fakesign ipa 2>&1 | tee build.log || {
-            echo "=================== ALL ERRORS ==================="
-            grep -E "error:" build.log | sort -u | head -80
-            exit 1
-          }
-      - name: Show result
-        script: |
-          ls -la *.ipa
+          xcodebuild -project RojLoad.xcodeproj -scheme RojLoad -configuration Release \
+            -sdk iphoneos -derivedDataPath build \
+            ENABLE_DEBUG_DYLIB=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log || {
+              echo "=================== ALL ERRORS ==================="
+              grep -E "error:" build.log | sort -u
+              exit 1
+            }
+          APP=build/Build/Products/Release-iphoneos/RojLoad.app
+          echo "=== app bundle ==="
+          ls -la "$APP"
+          test -s "$APP/RojLoad" || { echo "ERROR: executable RojLoad is missing or empty"; exit 1; }
+          lipo -info "$APP/RojLoad"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry RojLoad.ipa Payload
+          echo "=== ipa contents ==="
+          unzip -l RojLoad.ipa | grep -E "RojLoad.app/(RojLoad|Info.plist)$"
     artifacts:
-      - SideStore.ipa
-      - build.log
+      - RojLoad.ipa
