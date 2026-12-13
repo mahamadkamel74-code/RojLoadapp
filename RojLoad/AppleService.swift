@@ -146,23 +146,11 @@ final class AppleService: ObservableObject {
     func submitCode() { codeCont?.resume(returning: codeInput); codeCont = nil }
     func cancelCode() { codeCont?.resume(returning: nil); codeCont = nil }
 
-    // MARK: anisette server (user can change it any time)
-    static let defaultAnisette = "https://ani.sidestore.io"
-    // From SideStore's official anisette-servers list (github.com/SideStore/anisette-servers)
-    static let presetServers: [(name: String, url: String)] = [
-        ("SideStore", "https://ani.sidestore.io"),
-        ("SideStore (.app)", "https://ani.sidestore.app"),
-        ("SideStore (.zip)", "https://ani.sidestore.zip"),
-        ("SideStore (.xyz)", "https://ani.846969.xyz"),
-        ("nythepegasus", "https://ani.npeg.us"),
-        ("WE. Studio", "https://anisette.wedotstud.io"),
-        ("SteX", "https://ani.xu30.top"),
-        ("owoellen", "https://ani.owoellen.rocks"),
-        ("iDH Server", "https://ani.idevicehacked.com"),
-        ("Jayden", "https://ani.jaydenha.uk"),
-        ("crystall1nedev", "https://anisette.crystall1ne.dev"),
-        ("SideStore (new, Mac anisette)", "https://new.ani.sidestore.io")
-    ]
+    // MARK: anisette server
+    // The list now lives in AnisettePool.swift (SideStore's official list). "SideStore (New)" is first.
+    static let defaultAnisette = "https://new.ani.sidestore.io"
+    static let presetServers: [(name: String, url: String)] =
+        AnisettePool.servers.map { (name: $0.name, url: $0.url) }
     @Published var anisetteStatus = ""
 
     func testAnisette(_ text: String) async {
@@ -218,8 +206,41 @@ final class AppleService: ObservableObject {
     }
 
     // MARK: sign in / out
-    /// Full login (anisette -> Apple -> team). Asks for the 2FA code when Apple wants one.
+    /// Tries the anisette servers one after another and keeps the one that works.
     private func authenticate(appleID: String, password: String) async throws {
+        let verified = (Keychain.get("applePassword") == password)   // this password already worked before
+        let maxAccountTries = verified ? 3 : 2                          // never hammer Apple with a possibly wrong password
+        let urls = await AnisettePool.candidates()
+        var accountTries = 0
+        var tried = 0
+        var lastError: Error = AppleError.msg("No anisette server answered")
+        for u in urls {
+            if tried >= 8 { break }
+            tried += 1
+            status = "Trying anisette server \(tried)…"
+            UserDefaults.standard.set(u, forKey: "anisetteURL")
+            do {
+                try await authenticateOnce(appleID: appleID, password: password)
+                AnisettePool.remember(u)
+                return
+            } catch {
+                lastError = error
+                if AnisettePool.isAccountError(error) {
+                    accountTries += 1
+                    if accountTries >= maxAccountTries { break }
+                } else if !AnisettePool.isAnisetteError(error) {
+                    throw error   // 2FA cancelled, no developer team...: another server will not help
+                }
+            }
+        }
+        if AnisettePool.isAccountError(lastError) {
+            throw AppleError.msg("Apple rejected the Apple ID information on \(accountTries) server(s) (-20970). Check the email and password: sign out, then sign in again.")
+        }
+        throw lastError
+    }
+
+    /// One full login (anisette -> Apple -> team). Asks for the 2FA code when Apple wants one.
+    private func authenticateOnce(appleID: String, password: String) async throws {
         status = "Contacting anisette server…"
         let anisette = try await fetchAnisette()
         status = "Contacting Apple…"
