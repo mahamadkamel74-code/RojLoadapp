@@ -399,6 +399,7 @@ struct ToolsView: View {
 struct CertificatesView: View {
     @ObservedObject var apple = AppleService.shared
     @State var showAll = false
+    @State var importPassword = ""
     var body: some View {
         ZStack {
             BackgroundView()
@@ -410,6 +411,35 @@ struct CertificatesView: View {
                     PrimaryButton(title: apple.hasP12 ? "Check certificate" : "Create certificate", busy: apple.busy) {
                         Task { await apple.ensureCertificate(force: false) }
                     }.disabled(!apple.isLoggedIn || apple.busy)
+
+                    if apple.createFailed {
+                        Text("Create certificate failed. Import your SideStore certificate (.p12) below, or change the Anisette server.")
+                            .font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center)
+                    }
+
+                    // Import a certificate made by SideStore / another sideloader
+                    GlassCard {
+                        Text("Import a certificate").font(.footnote).foregroundStyle(.secondary)
+                        Text("Choose the .p12 exported from SideStore (or another sideloader) and type its password. Leave the password empty if it has none. The certificate must belong to the same Apple ID you are signed in with.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        SecureField("p12 password", text: $importPassword, prompt: Text("p12 password").foregroundColor(Color.secondary))
+                            .padding(14).inset(16)
+                        Button {
+                            let pw = importPassword
+                            DocPicker.present { url in
+                                Task { await apple.importCertificate(p12: url, password: pw) }
+                            }
+                        } label: {
+                            Label("Choose .p12 file", systemImage: "square.and.arrow.down")
+                                .frame(maxWidth: .infinity).padding(.vertical, 14).inset(18)
+                        }.buttonStyle(.plain).disabled(apple.busy)
+                    }
+
+                    Button { apple.presentAnisetteSettings() } label: {
+                        ActionRow(icon: "gearshape", title: "Anisette server & Mac model",
+                                  detail: "Change them if Create certificate fails", done: true)
+                    }.buttonStyle(.plain)
+
                     Button { showAll = true } label: {
                         Label("All certificates on my Apple ID", systemImage: "list.bullet.rectangle")
                             .frame(maxWidth: .infinity).padding(.vertical, 14)
@@ -421,12 +451,20 @@ struct CertificatesView: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
                         }.buttonStyle(.plain).glassButton(22)
                         Button { Task { await apple.revokeSaved() } } label: {
-                            Label("Revoke certificate", systemImage: "trash")
+                            Label(apple.certImported ? "Remove imported certificate" : "Revoke certificate",
+                                  systemImage: "trash")
                                 .foregroundStyle(.red).frame(maxWidth: .infinity).padding(.vertical, 14)
-                        }.buttonStyle(.plain).glassButton(22).disabled(!apple.isLoggedIn || apple.busy)
+                        }.buttonStyle(.plain).glassButton(22)
+                            .disabled(apple.busy || (!apple.certImported && !apple.isLoggedIn))
                     }
-                    if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
-                    Text("Revoking a certificate stops every app signed with it from opening.")
+                    if !apple.status.isEmpty {
+                        Text(apple.status).font(.footnote).textSelection(.enabled)
+                            .foregroundStyle(apple.status.hasPrefix("Error") ? Color.red : Color.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    Text(apple.certImported
+                         ? "Removing an imported certificate only deletes it from RojLoad. It is not revoked on Apple, so SideStore keeps working."
+                         : "Revoking a certificate stops every app signed with it from opening.")
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }.padding(20)
             }
@@ -885,6 +923,10 @@ struct AnisetteView: View {
                             Button {
                                 let u = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !u.isEmpty else { return }
+                                guard AppleService.validAnisetteURL(u) != nil else {
+                                    apple.anisetteStatus = "Invalid address. It must start with https://"
+                                    return
+                                }
                                 if !all.contains(u) { saved.append(u); persist() }
                                 current = u; draft = ""
                             } label: {
