@@ -1,4 +1,3 @@
-
 import Foundation
 import Security
 import UIKit
@@ -286,6 +285,10 @@ final class AppleService: ObservableObject {
 
     @Published var anisetteStatus = ""
 
+    @Published var createFailed = false
+    @Published var certImported =
+        UserDefaults.standard.bool(forKey: "certImported")
+
     private var codeCont: CheckedContinuation<String?, Never>?
 
     private var session: ALTAppleAPISession?
@@ -328,7 +331,9 @@ final class AppleService: ObservableObject {
         )
 
         if hasP12 {
-            certInfo = "Saved certificate found"
+            certInfo = UserDefaults.standard.bool(forKey: "certImported")
+                ? "Imported certificate found"
+                : "Saved certificate found"
         }
     }
 
@@ -362,7 +367,7 @@ final class AppleService: ObservableObject {
         continuation.resume(returning: nil)
     }
 
-    // MARK: Trusted Anisette Server
+    // MARK: Anisette Server (any HTTPS server can be used)
 
     static let defaultAnisette =
         "https://ani.sidestore.io"
@@ -374,27 +379,30 @@ final class AppleService: ObservableObject {
         )
     ]
 
-    private static let trustedAnisetteHost =
-        "ani.sidestore.io"
-
-    private func trustedAnisetteURL() throws -> URL {
-        let value = (
-            UserDefaults.standard.string(forKey: "anisetteURL")
-            ?? Self.defaultAnisette
-        ).trimmingCharacters(
+    /// Accepts any https address. You choose the server in the Anisette screen.
+    static func validAnisetteURL(_ text: String) -> URL? {
+        let value = text.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
 
         guard let url = URL(string: value),
-              url.scheme == "https",
-              url.host?.lowercased() ==
-                Self.trustedAnisetteHost,
-              url.path.isEmpty || url.path == "/",
-              url.query == nil,
-              url.user == nil,
-              url.password == nil else {
+              url.scheme?.lowercased() == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+
+        return url
+    }
+
+    private func anisetteURL() throws -> URL {
+        let value =
+            UserDefaults.standard.string(forKey: "anisetteURL")
+            ?? Self.defaultAnisette
+
+        guard let url = Self.validAnisetteURL(value) else {
             throw AppleError.msg(
-                "Only the official SideStore Anisette server is allowed."
+                "The Anisette server address is not valid. It must start with https://"
             )
         }
 
@@ -456,19 +464,12 @@ final class AppleService: ObservableObject {
     // MARK: Test Anisette
 
     func testAnisette(_ text: String) async {
-        anisetteStatus = "Testing SideStore server…"
-
-        guard let url = URL(
-            string: text.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
-        ),
-        url.scheme == "https",
-        url.host?.lowercased() ==
-            Self.trustedAnisetteHost else {
-            anisetteStatus = "Rejected: untrusted server"
+        guard let url = Self.validAnisetteURL(text) else {
+            anisetteStatus = "Invalid address. It must start with https://"
             return
         }
+
+        anisetteStatus = "Testing \(url.host ?? "server")…"
 
         do {
             var request = URLRequest(url: url)
@@ -484,8 +485,9 @@ final class AppleService: ObservableObject {
 
             guard let http = response as? HTTPURLResponse,
                   http.statusCode == 200 else {
-                anisetteStatus =
-                    "SideStore server returned an error"
+                let code =
+                    (response as? HTTPURLResponse)?.statusCode ?? 0
+                anisetteStatus = "Server returned an error (code \(code))"
                 return
             }
 
@@ -495,12 +497,11 @@ final class AppleService: ObservableObject {
             json["X-Apple-I-MD"] != nil,
             json["X-Apple-I-MD-M"] != nil else {
                 anisetteStatus =
-                    "Server response is not compatible with AltSign V1"
+                    "Server answered, but not in the format RojLoad needs"
                 return
             }
 
-            anisetteStatus =
-                "SideStore server is reachable and compatible"
+            anisetteStatus = "Server is reachable and compatible"
 
         } catch {
             anisetteStatus =
@@ -511,7 +512,7 @@ final class AppleService: ObservableObject {
     // MARK: Anisette Data
 
     private func fetchAnisette() async throws -> ALTAnisetteData {
-        let url = try trustedAnisetteURL()
+        let url = try anisetteURL()
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 25
@@ -528,16 +529,14 @@ final class AppleService: ObservableObject {
                 try await URLSession.shared.data(for: request)
         } catch {
             throw AppleError.msg(
-                "Cannot connect to SideStore Anisette server: \(error.localizedDescription)"
+                "Cannot connect to the Anisette server: \(error.localizedDescription)"
             )
         }
 
         guard let http = response as? HTTPURLResponse,
-              http.statusCode == 200,
-              http.url?.host?.lowercased() ==
-                Self.trustedAnisetteHost else {
+              http.statusCode == 200 else {
             throw AppleError.msg(
-                "SideStore Anisette server returned an invalid response."
+                "The Anisette server returned an invalid response."
             )
         }
 
@@ -549,7 +548,7 @@ final class AppleService: ObservableObject {
         !md.isEmpty,
         !mdm.isEmpty else {
             throw AppleError.msg(
-                "The SideStore server did not return valid Anisette V1 data."
+                "The server did not return valid Anisette data."
             )
         }
 
@@ -609,7 +608,7 @@ final class AppleService: ObservableObject {
         password: String
     ) async throws {
 
-        status = "Contacting SideStore Anisette server…"
+        status = "Contacting Anisette server…"
 
         let anisette = try await fetchAnisette()
 
@@ -913,6 +912,7 @@ final class AppleService: ObservableObject {
         guard !busy else { return }
 
         busy = true
+        createFailed = false
         status = "Checking certificates…"
 
         defer {
@@ -936,18 +936,39 @@ final class AppleService: ObservableObject {
                 )
             }
 
-            let mine = remote.filter {
-                ($0.machineName ?? "").hasPrefix("RojLoad")
-            }
+            let imported =
+                UserDefaults.standard.bool(forKey: "certImported")
 
             let savedSerial =
                 UserDefaults.standard.string(forKey: "certSerial")
+
+            // An imported certificate is never replaced automatically.
+            if imported, hasP12, let savedSerial {
+                let there = remote.contains {
+                    Self.normSerial($0.serialNumber) ==
+                        Self.normSerial(savedSerial)
+                }
+
+                if there {
+                    certInfo = "Imported certificate is valid"
+                    status = "The imported certificate is on this Apple ID."
+                } else {
+                    status =
+                        "The imported certificate is not on this Apple ID. It may be revoked, or it belongs to another Apple ID. Remove it first if you want to create a new one."
+                }
+                return
+            }
+
+            let mine = remote.filter {
+                ($0.machineName ?? "").hasPrefix("RojLoad")
+            }
 
             if !force,
                hasP12,
                let savedSerial,
                mine.contains(where: {
-                   $0.serialNumber == savedSerial
+                   Self.normSerial($0.serialNumber) ==
+                       Self.normSerial(savedSerial)
                }) {
 
                 certInfo = "Certificate is valid"
@@ -1004,12 +1025,17 @@ final class AppleService: ObservableObject {
                 forKey: "certSerial"
             )
 
+            UserDefaults.standard.removeObject(forKey: "certImported")
+            certImported = false
+
             hasP12 = true
             certInfo = "Certificate created"
             status = "Done"
 
         } catch {
-            status = "Error: \(error.localizedDescription)"
+            createFailed = true
+            status =
+                "Error: \(error.localizedDescription)\n\nIf this keeps failing, import your SideStore certificate (.p12) with the Import button below, or change the Anisette server."
         }
     }
 
@@ -1017,6 +1043,13 @@ final class AppleService: ObservableObject {
 
     func revokeSaved() async {
         guard !busy else { return }
+
+        // An imported certificate may be used by other apps (SideStore),
+        // so it is only removed from RojLoad and never revoked on Apple.
+        if UserDefaults.standard.bool(forKey: "certImported") {
+            removeImported()
+            return
+        }
 
         busy = true
         status = "Revoking…"
@@ -1070,6 +1103,127 @@ final class AppleService: ObservableObject {
         } catch {
             status = "Error: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: Import Certificate (.p12 from SideStore or another sideloader)
+
+    /// Makes serial numbers comparable: upper case, no leading zeros.
+    static func normSerial(_ text: String) -> String {
+        let hex = text.uppercased().filter { $0.isHexDigit }
+        return String(hex.drop(while: { $0 == "0" }))
+    }
+
+    private static func serialOfP12(
+        _ data: Data,
+        password: String
+    ) throws -> String {
+
+        var items: CFArray?
+
+        let result = SecPKCS12Import(
+            data as CFData,
+            [kSecImportExportPassphrase as String: password] as CFDictionary,
+            &items
+        )
+
+        if result == errSecAuthFailed || result == -26275 {
+            throw AppleError.msg("Wrong p12 password.")
+        }
+
+        guard result == errSecSuccess,
+              let list = items as? [[String: Any]],
+              let first = list.first,
+              let identityRef = first[kSecImportItemIdentity as String] else {
+            throw AppleError.msg(
+                "This .p12 file could not be read (code \(result))."
+            )
+        }
+
+        let identity = identityRef as! SecIdentity
+
+        var certificate: SecCertificate?
+
+        guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
+              let certificate,
+              let serialData =
+                SecCertificateCopySerialNumberData(certificate, nil) as Data? else {
+            throw AppleError.msg(
+                "This .p12 has no usable certificate and private key."
+            )
+        }
+
+        return serialData.map { String(format: "%02X", $0) }.joined()
+    }
+
+    func importCertificate(
+        p12 url: URL,
+        password: String
+    ) async {
+        guard !busy else { return }
+
+        busy = true
+        createFailed = false
+        status = "Reading certificate…"
+
+        let access = url.startAccessingSecurityScopedResource()
+
+        defer {
+            if access {
+                url.stopAccessingSecurityScopedResource()
+            }
+            busy = false
+        }
+
+        do {
+            let data = try Data(contentsOf: url)
+
+            let serial = try Self.serialOfP12(
+                data,
+                password: password
+            )
+
+            try data.write(
+                to: p12URL,
+                options: .atomic
+            )
+
+            guard Keychain.set("p12pw", password) else {
+                try? FileManager.default.removeItem(at: p12URL)
+
+                throw AppleError.msg(
+                    "Could not save the p12 password securely."
+                )
+            }
+
+            UserDefaults.standard.set(serial, forKey: "certSerial")
+            UserDefaults.standard.set(true, forKey: "certImported")
+
+            certImported = true
+            hasP12 = true
+            certInfo = "Imported certificate (…\(serial.suffix(6)))"
+            status =
+                "Certificate imported. It must belong to the Apple ID you are signed in with."
+
+        } catch {
+            status = "Error: \(error.localizedDescription)"
+        }
+    }
+
+    func removeImported() {
+        try? FileManager.default.removeItem(at: p12URL)
+
+        UserDefaults.standard.removeObject(forKey: "certSerial")
+        UserDefaults.standard.removeObject(forKey: "certImported")
+
+        Keychain.delete("p12pw")
+
+        certImported = false
+        hasP12 = false
+        certInfo = ""
+        createFailed = false
+
+        status =
+            "Imported certificate removed from RojLoad. It was not revoked on Apple."
     }
 
     // MARK: UDID
@@ -1327,7 +1481,8 @@ final class AppleService: ObservableObject {
 
         let info = try IPAInfo.read(ipa)
 
-        // Check whether the local certificate is still valid.
+        // Check that the saved certificate (created here or imported)
+        // is still on this Apple ID.
         status = "Checking certificate…"
 
         let remote: [ALTX509Certificate] = try await call {
@@ -1341,19 +1496,36 @@ final class AppleService: ObservableObject {
         let savedSerial =
             UserDefaults.standard.string(forKey: "certSerial")
 
-        let certificateIsValid =
+        let wasImported =
+            UserDefaults.standard.bool(forKey: "certImported")
+
+        let haveLocal =
             hasP12 &&
             !p12Password.isEmpty &&
             FileManager.default.fileExists(atPath: p12URL.path) &&
-            savedSerial != nil &&
-            remote.contains {
-                $0.serialNumber == savedSerial &&
-                ($0.machineName ?? "").hasPrefix("RojLoad")
+            savedSerial != nil
+
+        guard haveLocal, let wanted = savedSerial else {
+            throw AppleError.msg(
+                "No certificate saved. Open Tools > Certificates and create or import one."
+            )
+        }
+
+        let onApple = remote.contains { (c: ALTX509Certificate) -> Bool in
+            guard Self.normSerial(c.serialNumber) ==
+                    Self.normSerial(wanted) else {
+                return false
             }
 
-        if !certificateIsValid {
+            return wasImported ||
+                (c.machineName ?? "").hasPrefix("RojLoad")
+        }
+
+        if !onApple {
             throw AppleError.msg(
-                "Your RojLoad certificate is missing or expired. Use the certificate screen to create a new one, then try again."
+                wasImported
+                ? "The imported certificate is not on this Apple ID (revoked, or from another Apple ID). Import the certificate of this Apple ID, or use the My p12 + profile mode with the matching profile."
+                : "Your RojLoad certificate is missing or expired. Use the certificate screen to create or import one, then try again."
             )
         }
 
@@ -1499,7 +1671,7 @@ final class AppleService: ObservableObject {
                     title: machine.isEmpty
                         ? "Certificate \(tail)"
                         : "\(machine) · \(tail)",
-                    isMine: certificate.serialNumber == saved
+                    isMine: saved.map { Self.normSerial($0) == Self.normSerial(certificate.serialNumber) } ?? false
                 )
             }
 
@@ -1560,8 +1732,12 @@ final class AppleService: ObservableObject {
                 )
             }
 
-            if serial ==
-                UserDefaults.standard.string(forKey: "certSerial") {
+            if let savedSerial =
+                UserDefaults.standard.string(forKey: "certSerial"),
+               Self.normSerial(serial) == Self.normSerial(savedSerial) {
+
+                UserDefaults.standard.removeObject(forKey: "certImported")
+                certImported = false
 
                 try? FileManager.default.removeItem(at: p12URL)
 
@@ -1583,130 +1759,6 @@ final class AppleService: ObservableObject {
 
         } catch {
             status = "Error: \(error.localizedDescription)"
-        }
-    }
-}
-
-// MARK: - Anisette Settings View
-
-struct AnisetteView: View {
-
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var server =
-        AppleService.defaultAnisette
-
-    @State private var selectedModel =
-        UserDefaults.standard.string(forKey: "macModel") ?? ""
-
-    @State private var customClientInfo =
-        UserDefaults.standard.string(forKey: "clientInfoOverride") ?? ""
-
-    @ObservedObject private var service =
-        AppleService.shared
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Trusted Anisette Server") {
-                    Text("SideStore Official")
-                        .font(.headline)
-
-                    Text(AppleService.defaultAnisette)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    Button("Use Official SideStore Server") {
-                        server = AppleService.defaultAnisette
-
-                        UserDefaults.standard.set(
-                            server,
-                            forKey: "anisetteURL"
-                        )
-                    }
-
-                    Button("Test Server") {
-                        Task {
-                            await service.testAnisette(server)
-                        }
-                    }
-
-                    Text(service.anisetteStatus)
-                        .font(.caption)
-                }
-
-                Section("Mac Model") {
-                    Picker(
-                        "Model",
-                        selection: $selectedModel
-                    ) {
-                        Text("Use server default")
-                            .tag("")
-
-                        ForEach(
-                            AppleService.macModels,
-                            id: \.self
-                        ) { model in
-                            Text(model).tag(model)
-                        }
-                    }
-
-                    Button("Save Mac Model") {
-                        UserDefaults.standard.set(
-                            selectedModel,
-                            forKey: "macModel"
-                        )
-                    }
-                }
-
-                Section("Advanced Client Info") {
-                    TextField(
-                        "Client info override",
-                        text: $customClientInfo,
-                        axis: .vertical
-                    )
-                    .lineLimit(3...6)
-
-                    Button("Save Client Info") {
-                        UserDefaults.standard.set(
-                            customClientInfo,
-                            forKey: "clientInfoOverride"
-                        )
-                    }
-
-                    Button("Clear Override", role: .destructive) {
-                        customClientInfo = ""
-
-                        UserDefaults.standard.removeObject(
-                            forKey: "clientInfoOverride"
-                        )
-                    }
-                }
-
-                Section {
-                    Text(
-                        "This configuration uses the AltSign V1 Anisette response format. It does not implement the V3 provisioning protocol."
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Anisette Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        dismiss()
-                    }
-                }
-            }
-            .preferredColorScheme(.dark)
-        }
-        .onAppear {
-            server =
-                UserDefaults.standard.string(
-                    forKey: "anisetteURL"
-                ) ?? AppleService.defaultAnisette
         }
     }
 }
