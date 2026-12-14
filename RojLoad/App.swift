@@ -8,7 +8,11 @@ struct RojLoadApp: App {
     }
 }
 
-// MARK: - Glass helper (iOS 26 Liquid Glass, with blur fallback)
+// MARK: - Liquid Glass design system
+// iOS 26 / 27: real Liquid Glass (glassEffect, GlassEffectContainer, glass button styles).
+// Older iOS: the same layout with a blur material.
+
+/// A calm glass surface for cards (not tappable).
 struct GlassModifier: ViewModifier {
     var radius: CGFloat
     func body(content: Content) -> some View {
@@ -22,29 +26,95 @@ struct GlassModifier: ViewModifier {
         }
     }
 }
-extension View {
-    func glass(_ radius: CGFloat = 24) -> some View { modifier(GlassModifier(radius: radius)) }
+
+/// Glass that reacts to touch (buttons).
+struct GlassButtonModifier: ViewModifier {
+    var radius: CGFloat
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: .rect(cornerRadius: radius))
+        } else {
+            content
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1))
+        }
+    }
 }
 
-// MARK: - Background
+extension View {
+    func glass(_ radius: CGFloat = 24) -> some View { modifier(GlassModifier(radius: radius)) }
+    func glassButton(_ radius: CGFloat = 22) -> some View { modifier(GlassButtonModifier(radius: radius)) }
+    /// A quiet filled row for things INSIDE a glass card (never glass on glass).
+    func inset(_ radius: CGFloat = 16) -> some View {
+        background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+/// Glass shapes inside one container blend and morph together (iOS 26+).
+struct GlassGroup<Content: View>: View {
+    var spacing: CGFloat
+    let content: Content
+    init(spacing: CGFloat = 12, @ViewBuilder _ content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content }
+        } else {
+            content
+        }
+    }
+}
+
+struct GlassCard<Content: View>: View {
+    let content: Content
+    init(@ViewBuilder _ content: () -> Content) { self.content = content() }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .glass(28)
+    }
+}
+
+struct StepHeader: View {
+    let n: Int, title: String, icon: String
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().fill(sunGradient)
+                Text("\(n)").font(.caption.bold()).foregroundStyle(.white)
+            }.frame(width: 26, height: 26)
+            Text(title).font(.headline)
+            Spacer()
+            Image(systemName: icon).foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - Background (glass needs something colorful behind it)
 struct BackgroundView: View {
     @ObservedObject var theme = Theme.shared
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(red: 0.04, green: 0.05, blue: 0.14),
-                                    Color(red: 0.16, green: 0.07, blue: 0.22),
+                                    Color(red: 0.13, green: 0.06, blue: 0.20),
                                     Color(red: 0.03, green: 0.03, blue: 0.08)],
                            startPoint: .top, endPoint: .bottom)
-            Circle().fill(sunGradient).frame(width: 340, height: 340)
-                .blur(radius: 90).opacity(0.55).offset(x: 130, y: -260)
+            Circle().fill(theme.c1).frame(width: 340, height: 340)
+                .blur(radius: 95).opacity(0.50).offset(x: 140, y: -270)
+            Circle().fill(theme.c2).frame(width: 300, height: 300)
+                .blur(radius: 105).opacity(0.38).offset(x: -150, y: 40)
             Circle().fill(Color.blue).frame(width: 300, height: 300)
-                .blur(radius: 110).opacity(0.35).offset(x: -150, y: 300)
+                .blur(radius: 115).opacity(0.30).offset(x: 110, y: 330)
         }
         .ignoresSafeArea()
     }
 }
 
-// MARK: - Tabs (the first tab is now Sign)
+// MARK: - Tabs
 enum AppTab: String, CaseIterable {
     case sign = "Sign", apps = "My apps", tools = "Tools", about = "About"
     var icon: String {
@@ -79,31 +149,43 @@ struct RootView: View {
         ZStack {
             BackgroundView()
             VStack(spacing: 0) {
+                header
+                ScrollView {
+                    screen.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 130)
+                }
+            }
+            VStack { Spacer(); TabBarView(tab: $tab) }
+        }
+    }
+
+    var header: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous).fill(sunGradient)
+                Image(systemName: "sun.max.fill").font(.subheadline).foregroundStyle(.white)
+            }.frame(width: 34, height: 34)
+            Text("RojLoad").font(.title2.bold())
+            Spacer()
+            GlassGroup(spacing: 10) {
                 HStack(spacing: 8) {
-                    Text("RojLoad").font(.title2.bold())
-                    Spacer()
                     VPNPill()
                     Button { showSettings = true } label: {
                         Image(systemName: "gearshape.fill").font(.title3)
-                            .frame(width: 44, height: 40).glass(22)
+                            .frame(width: 44, height: 40).glassButton(22)
                     }.buttonStyle(.plain)
                     Button { showAccount = true } label: {
                         HStack(spacing: 8) {
                             Circle().fill(apple.isLoggedIn ? Color.green : Color.orange).frame(width: 8, height: 8)
                             Text(apple.isLoggedIn ? apple.appleID : "Sign in")
-                                .font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 140)
+                                .font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 130)
                             Image(systemName: "person.crop.circle.fill").font(.title3)
                         }
-                        .padding(.horizontal, 12).padding(.vertical, 10).glass(22)
+                        .padding(.horizontal, 12).padding(.vertical, 10).glassButton(22)
                     }.buttonStyle(.plain)
                 }
-                .padding(.horizontal, 20).padding(.top, 8)
-                ScrollView {
-                    screen.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 130)
-                }
             }
-            VStack { Spacer(); TabBarView(tab: $tab) }
         }
+        .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 6)
     }
 
     @ViewBuilder var screen: some View {
@@ -116,25 +198,44 @@ struct RootView: View {
     }
 }
 
+/// Floating glass tab bar with a sliding highlight.
 struct TabBarView: View {
     @Binding var tab: AppTab
+    @Namespace private var pill
+
     var body: some View {
-        HStack(spacing: 4) {
+        bar
+            .padding(.horizontal, 20).padding(.bottom, 8)
+    }
+
+    @ViewBuilder var bar: some View {
+        let items = HStack(spacing: 4) {
             ForEach(AppTab.allCases, id: \.self) { t in
-                Button { withAnimation(.snappy) { tab = t } } label: {
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = t }
+                } label: {
                     VStack(spacing: 3) {
                         Image(systemName: t.icon).font(.title3)
-                        Text(t.rawValue).font(.caption2)
+                        Text(t.rawValue).font(.caption2.weight(.medium))
                     }
-                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity).padding(.vertical, 9)
                     .foregroundStyle(tab == t ? Theme.shared.c1 : Color.white.opacity(0.7))
-                    .background(tab == t ? Color.white.opacity(0.10) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .background {
+                        if tab == t {
+                            Capsule().fill(Color.white.opacity(0.14)).matchedGeometryEffect(id: "pill", in: pill)
+                        }
+                    }
                 }.buttonStyle(.plain)
             }
         }
-        .padding(8).glass(32)
-        .padding(.horizontal, 20).padding(.bottom, 8)
+        .padding(6)
+        if #available(iOS 26.0, *) {
+            items.glassEffect(.regular, in: .capsule)
+        } else {
+            items
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
+        }
     }
 }
 
@@ -158,7 +259,11 @@ struct SheetHeader: View {
         HStack {
             Text(title).font(.title2.bold())
             Spacer()
-            Button("Done") { dismiss() }
+            if #available(iOS 26.0, *) {
+                Button("Done") { dismiss() }.buttonStyle(.glass)
+            } else {
+                Button("Done") { dismiss() }
+            }
         }
     }
 }
@@ -167,15 +272,27 @@ struct PrimaryButton: View {
     let title: String
     var busy = false
     let action: () -> Void
+
+    var label: some View {
+        HStack(spacing: 8) {
+            if busy { ProgressView() }
+            Text(title).font(.headline)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 8)
+    }
+
     var body: some View {
-        Button(action: action) {
-            HStack {
-                if busy { ProgressView().tint(.white) }
-                Text(title).font(.headline)
-            }
-            .frame(maxWidth: .infinity).padding(.vertical, 16)
-            .background(sunGradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }.buttonStyle(.plain)
+        if #available(iOS 26.0, *) {
+            Button(action: action) { label }
+                .buttonStyle(.glassProminent)
+                .tint(Theme.shared.c1)
+                .controlSize(.large)
+        } else {
+            Button(action: action) {
+                label.padding(.vertical, 8)
+                    .background(sunGradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            }.buttonStyle(.plain)
+        }
     }
 }
 
@@ -188,7 +305,28 @@ struct InfoCard: View {
             Text(value).font(.headline).textSelection(.enabled)
             if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(.secondary) }
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(18).glass()
+        .frame(maxWidth: .infinity, alignment: .leading).padding(18).glass(26)
+    }
+}
+
+/// A tappable row inside a card.
+struct ActionRow: View {
+    let icon: String, title: String
+    var detail: String = ""
+    var done = false
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.title3).frame(width: 34)
+                .foregroundStyle(Theme.shared.c1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.weight(.semibold))
+                if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+            }
+            Spacer()
+            Image(systemName: done ? "checkmark.circle.fill" : "plus.circle")
+                .foregroundStyle(done ? Color.green : Color.secondary)
+        }
+        .padding(14).inset(18)
     }
 }
 
@@ -208,7 +346,7 @@ struct ToolCard: View {
             Text(badge).font(.caption2.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 5)
                 .background(badge == "Ready" ? Color.green.opacity(0.28) : Color.white.opacity(0.1), in: Capsule())
         }
-        .padding(16).glass()
+        .padding(16).glass(28)
     }
 }
 
@@ -231,6 +369,7 @@ struct ToolsView: View {
     }
     var body: some View {
         VStack(spacing: 14) {
+            Text("Tools").font(.largeTitle.bold()).frame(maxWidth: .infinity, alignment: .leading)
             Button { sheet = .certs } label: {
                 ToolCard(icon: "checkmark.seal.fill", title: "Certificates",
                          text: "Get your certificate from your Apple ID, export p12, revoke",
@@ -274,19 +413,19 @@ struct CertificatesView: View {
                     Button { showAll = true } label: {
                         Label("All certificates on my Apple ID", systemImage: "list.bullet.rectangle")
                             .frame(maxWidth: .infinity).padding(.vertical, 14)
-                    }.buttonStyle(.plain).glass(22).disabled(!apple.isLoggedIn)
+                    }.buttonStyle(.plain).glassButton(22).disabled(!apple.isLoggedIn)
                     if apple.hasP12 {
                         InfoCard(title: "p12 password", value: apple.p12Password)
                         Button { FileShare.present(apple.p12URL) } label: {
                             Label("Export .p12", systemImage: "square.and.arrow.up")
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
-                        }.buttonStyle(.plain).glass(22)
+                        }.buttonStyle(.plain).glassButton(22)
                         Button { Task { await apple.revokeSaved() } } label: {
                             Label("Revoke certificate", systemImage: "trash")
                                 .foregroundStyle(.red).frame(maxWidth: .infinity).padding(.vertical, 14)
-                        }.buttonStyle(.plain).glass(22).disabled(!apple.isLoggedIn || apple.busy)
+                        }.buttonStyle(.plain).glassButton(22).disabled(!apple.isLoggedIn || apple.busy)
                     }
-                    if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary) }
+                    if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
                     Text("Revoking a certificate stops every app signed with it from opening.")
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }.padding(20)
@@ -307,15 +446,15 @@ struct PairingView: View {
                     SheetHeader(title: "Device")
                     InfoCard(title: "Device UDID", value: apple.udid.isEmpty ? "Not set yet" : apple.udid,
                              note: "Apple needs the UDID to make a profile. Import the same pairing file SideInstaller uses and the UDID is filled in for you.")
-                    VStack(alignment: .leading, spacing: 10) {
+                    GlassCard {
                         Text("Type or paste your UDID").font(.footnote).foregroundStyle(.secondary)
                         TextField("00008110-001234567890401E", text: $typed)
                             .textInputAutocapitalization(.characters).autocorrectionDisabled()
-                            .padding(14).glass(16)
+                            .padding(14).inset(16)
                         PrimaryButton(title: "Save UDID") { apple.setUDID(typed); typed = "" }
                             .disabled(typed.isEmpty)
-                    }.padding(18).glass()
-                    VStack(alignment: .leading, spacing: 10) {
+                    }
+                    GlassCard {
                         Text("Find it on my Apple ID").font(.footnote).foregroundStyle(.secondary)
                         Text("If this device was ever signed in with your Apple ID (for example in SideInstaller), Apple already knows its UDID. No pairing file needed.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -331,27 +470,27 @@ struct PairingView: View {
                                     }
                                     Spacer()
                                     if apple.udid == d.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
-                                }.padding(12)
-                            }.buttonStyle(.plain).glass(16)
+                                }.padding(12).inset(16)
+                            }.buttonStyle(.plain)
                         }
-                    }.padding(18).glass()
-                    VStack(alignment: .leading, spacing: 10) {
+                    }
+                    GlassCard {
                         Text("Detect automatically").font(.footnote).foregroundStyle(.secondary)
                         Text("With LocalDevVPN on, RojLoad asks this device for its UDID. It may not work on every setup.")
                             .font(.caption).foregroundStyle(.secondary)
                         PrimaryButton(title: "Detect UDID", busy: apple.busy) {
                             Task { await apple.detectUDID() }
                         }.disabled(apple.busy)
-                    }.padding(18).glass()
-                    VStack(alignment: .leading, spacing: 10) {
+                    }
+                    GlassCard {
                         Text("Pairing file (optional)").font(.footnote).foregroundStyle(.secondary)
                         Text("Import the pairing file you already use in SideInstaller. RojLoad reads your UDID from it by itself. iOS cannot make a pairing file on the device.")
                             .font(.caption).foregroundStyle(.secondary)
                         Button { DocPicker.present { apple.importPairing($0) } } label: {
                             Label("Import pairing file", systemImage: "doc.badge.plus")
-                                .frame(maxWidth: .infinity).padding(.vertical, 14)
-                        }.buttonStyle(.plain).glass(22)
-                    }.padding(18).glass()
+                                .frame(maxWidth: .infinity).padding(.vertical, 14).inset(18)
+                        }.buttonStyle(.plain)
+                    }
                     if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
                 }.padding(20)
             }
@@ -383,7 +522,7 @@ func runZsignLogged(_ args: [String]) -> (code: Int32, log: String) {
     return (code, String(tail.prefix(700)))
 }
 
-// MARK: - Sign tab (this used to be the Install tab)
+// MARK: - Sign tab
 struct SignView: View {
     enum Kind { case ipa, p12, prov }
     @State var ipa: URL?
@@ -394,7 +533,6 @@ struct SignView: View {
     @State var busy = false
     @State var out: URL?
     @State var useAppleID = true
-    // download an app instead of choosing a file
     @State var showDownload = false
     @State var choice: AppChoice = .sidestore
     @State var channel = 0
@@ -407,79 +545,93 @@ struct SignView: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            VStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 26, style: .continuous).fill(sunGradient)
-                    Image(systemName: "signature").font(.system(size: 40)).foregroundStyle(.white)
+        VStack(spacing: 16) {
+            // title
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Sign").font(.largeTitle.bold())
+                Text("Pick an IPA, choose how to sign it, then tap Sign.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // 1
+            GlassCard {
+                StepHeader(n: 1, title: "Choose an IPA", icon: "doc.zipper")
+                pickRow("IPA file", ipa, .ipa, icon: "doc.zipper")
+                downloadSection
+            }
+
+            // 2
+            GlassCard {
+                StepHeader(n: 2, title: "How to sign", icon: "key.horizontal")
+                Picker("Mode", selection: $useAppleID) {
+                    Text("Apple ID").tag(true); Text("My p12 + profile").tag(false)
+                }.pickerStyle(.segmented)
+                if useAppleID {
+                    HStack(spacing: 10) {
+                        Image(systemName: apple.isLoggedIn ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(apple.isLoggedIn ? Color.green : Color.orange)
+                        Text(apple.isLoggedIn
+                             ? "Uses the certificate and profile from \(apple.appleID). The team ID is added to the end of the bundle ID."
+                             : "Sign in with your Apple ID first (button at the top right).")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Button { apple.presentAnisetteSettings() } label: {
+                        ActionRow(icon: "gearshape", title: "Anisette server & Mac model",
+                                  detail: "Change them if sign-in fails", done: true)
+                    }.buttonStyle(.plain)
+                } else {
+                    pickRow("Certificate (.p12)", p12, .p12, icon: "key.fill")
+                    pickRow("Profile (.mobileprovision)", prov, .prov, icon: "doc.text.fill")
+                    SecureField("p12 password", text: $password, prompt: Text("p12 password").foregroundColor(Color.secondary))
+                        .padding(14).inset(18)
                 }
-                .frame(width: 84, height: 84).shadow(color: Theme.shared.c1.opacity(0.5), radius: 20)
-                Text("Sign IPA").font(.title.bold())
             }
 
-            Picker("Mode", selection: $useAppleID) {
-                Text("Apple ID").tag(true); Text("My p12 + profile").tag(false)
-            }.pickerStyle(.segmented)
-
-            pickRow("IPA file", ipa, .ipa)
-            downloadCard
-
-            if useAppleID {
-                Text(apple.isLoggedIn
-                     ? "Uses the certificate and profile from \(apple.appleID). The bundle ID gets your team ID added to the end."
-                     : "Sign in with your Apple ID first (button at the top right).")
-                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            } else {
-                pickRow("Certificate (.p12)", p12, .p12)
-                pickRow("Profile (.mobileprovision)", prov, .prov)
-                SecureField("p12 password", text: $password, prompt: Text("p12 password").foregroundColor(Color.secondary))
-                    .padding(16).glass(20)
-            }
-
-            PrimaryButton(title: busy ? "Signing…" : "Sign", busy: busy) { sign() }
-                .disabled(!canSign)
-
-            if let o = out {
-                Button { FileShare.present(o) } label: {
-                    Label("Open signed IPA in… / Share", systemImage: "square.and.arrow.up")
-                        .frame(maxWidth: .infinity).padding(.vertical, 14)
-                }.buttonStyle(.plain).glass(22)
-                Text("Signed IPAs are kept in My apps. RojLoad cannot install by itself yet: share the file to LiveContainer or SideStore.")
-                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }
-
-            let shown = ((busy || downloading) && useAppleID && !downloading) ? apple.status : status
-            if !shown.isEmpty { Text(shown).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
-
-            if useAppleID {
-                Button { apple.presentAnisetteSettings() } label: {
-                    Label("Anisette server & Mac model", systemImage: "gearshape")
-                        .font(.footnote).frame(maxWidth: .infinity).padding(.vertical, 10)
-                }.buttonStyle(.plain).foregroundStyle(.secondary)
+            // 3
+            GlassCard {
+                StepHeader(n: 3, title: "Sign", icon: "signature")
+                PrimaryButton(title: busy ? "Signing…" : "Sign", busy: busy) { sign() }
+                    .disabled(!canSign)
+                let shown = (busy && useAppleID) ? apple.status : status
+                if !shown.isEmpty {
+                    Text(shown).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                if let o = out {
+                    Button { FileShare.present(o) } label: {
+                        Label("Open signed IPA in… / Share", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity).padding(.vertical, 14).inset(18)
+                    }.buttonStyle(.plain)
+                    Text("Signed IPAs are kept in My apps. RojLoad cannot install by itself yet: share the file to LiveContainer or SideStore.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             SetupCard()
         }
     }
 
-    // MARK: download card
-    var downloadCard: some View {
+    // MARK: download
+    var downloadSection: some View {
         VStack(spacing: 12) {
-            Button { withAnimation(.snappy) { showDownload.toggle() } } label: {
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { showDownload.toggle() }
+            } label: {
                 HStack {
-                    Label("Download an app (SideStore, LiveContainer, AltStore)", systemImage: "arrow.down.circle")
-                        .font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading)
+                    Label("Or download an app", systemImage: "arrow.down.circle")
+                        .font(.subheadline.weight(.semibold))
                     Spacer()
                     Image(systemName: showDownload ? "chevron.up" : "chevron.down").foregroundStyle(.secondary)
                 }
+                .padding(14).inset(18)
             }.buttonStyle(.plain)
             if showDownload {
                 HStack(spacing: 8) {
                     ForEach(AppChoice.allCases, id: \.self) { c in
                         Button { choice = c } label: {
-                            Text(c.rawValue).font(.subheadline.weight(.medium))
+                            Text(c.rawValue).font(.footnote.weight(.semibold)).lineLimit(1)
                                 .padding(.vertical, 10).frame(maxWidth: .infinity)
-                                .background(choice == c ? Theme.shared.c1.opacity(0.35) : Color.white.opacity(0.06), in: Capsule())
+                                .background(choice == c ? Theme.shared.c1.opacity(0.35) : Color.white.opacity(0.07), in: Capsule())
                         }.buttonStyle(.plain)
                     }
                 }
@@ -491,7 +643,6 @@ struct SignView: View {
                 }.disabled(downloading)
             }
         }
-        .padding(16).glass(22)
     }
 
     @MainActor
@@ -520,7 +671,7 @@ struct SignView: View {
     }
 
     // MARK: file rows
-    func pickRow(_ title: String, _ url: URL?, _ k: Kind) -> some View {
+    func pickRow(_ title: String, _ url: URL?, _ k: Kind, icon: String) -> some View {
         Button {
             DocPicker.present { u in
                 if let c = copyIn(u) {
@@ -532,17 +683,8 @@ struct SignView: View {
                 }
             }
         } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.headline)
-                    Text(url?.lastPathComponent ?? "Tap to choose").font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: url == nil ? "plus.circle" : "checkmark.circle.fill")
-                    .foregroundStyle(url == nil ? Color.white : Color.green)
-            }
-            .padding(16)
-        }.buttonStyle(.plain).glass(20)
+            ActionRow(icon: icon, title: title, detail: url?.lastPathComponent ?? "Tap to choose", done: url != nil)
+        }.buttonStyle(.plain)
     }
 
     func copyIn(_ u: URL) -> URL? {
@@ -604,12 +746,17 @@ struct SignView: View {
 struct AboutView: View {
     var body: some View {
         VStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 28, style: .continuous).fill(sunGradient)
+                Image(systemName: "sun.max.fill").font(.system(size: 44)).foregroundStyle(.white)
+            }
+            .frame(width: 88, height: 88).shadow(color: Theme.shared.c1.opacity(0.5), radius: 20)
             Text("RojLoad").font(.largeTitle.bold())
             Text("Version 1.0").foregroundStyle(.secondary)
-            Text("A sideloader with a glass design. Sign in with your Apple ID, get a certificate and sign your apps.")
+            Text("A sideloader with a Liquid Glass design. Sign in with your Apple ID, get a certificate and sign your apps.")
                 .multilineTextAlignment(.center).font(.footnote).foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity).padding(30).glass(28)
+        .frame(maxWidth: .infinity).padding(30).glass(32)
     }
 }
 
@@ -633,20 +780,19 @@ struct AccountView: View {
                         Button { apple.signOut() } label: {
                             Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
-                        }.buttonStyle(.plain).glass(22)
+                        }.buttonStyle(.plain).glassButton(22)
                     } else {
-                        VStack(alignment: .leading, spacing: 12) {
+                        GlassCard {
                             TextField("Apple ID email", text: $appleID)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                                .keyboardType(.emailAddress).padding(14).glass(16)
-                            SecureField("Password", text: $password).padding(14).glass(16)
+                                .keyboardType(.emailAddress).padding(14).inset(16)
+                            SecureField("Password", text: $password).padding(14).inset(16)
                             Text("Your password goes only to Apple and is kept in this device's Keychain.")
                                 .font(.caption).foregroundStyle(.secondary)
+                            PrimaryButton(title: "Sign in", busy: apple.busy) {
+                                Task { await apple.signIn(appleID: appleID, password: password); password = "" }
+                            }.disabled(appleID.isEmpty || password.isEmpty || apple.busy)
                         }
-                        .padding(18).glass()
-                        PrimaryButton(title: "Sign in", busy: apple.busy) {
-                            Task { await apple.signIn(appleID: appleID, password: password); password = "" }
-                        }.disabled(appleID.isEmpty || password.isEmpty || apple.busy)
                     }
                     Button { showAnisette = true } label: {
                         HStack {
@@ -659,7 +805,7 @@ struct AccountView: View {
                             Spacer()
                             Image(systemName: "chevron.right").foregroundStyle(.secondary)
                         }.padding(16)
-                    }.buttonStyle(.plain).glass(20)
+                    }.buttonStyle(.plain).glassButton(26)
                     if !apple.status.isEmpty {
                         Text(apple.status).font(.footnote).textSelection(.enabled)
                             .foregroundStyle(apple.status.hasPrefix("Error") ? Color.red : Color.secondary)
@@ -669,5 +815,120 @@ struct AccountView: View {
             }
         }
         .sheet(isPresented: $showAnisette) { AnisetteView() }
+    }
+}
+
+
+// MARK: - Anisette server + Mac model
+struct AnisetteView: View {
+    @ObservedObject var apple = AppleService.shared
+    @AppStorage("anisetteURL") var current = AppleService.defaultAnisette
+    @AppStorage("macModel") var macModel = ""
+    @AppStorage("clientInfoOverride") var clientInfo = ""
+    @State var draft = ""
+    @State var saved: [String] = UserDefaults.standard.stringArray(forKey: "anisetteSaved") ?? []
+
+    var all: [String] {
+        var l = AppleService.presetServers.map { $0.url }
+        for s in saved where !l.contains(s) { l.append(s) }
+        return l
+    }
+    func label(_ url: String) -> String {
+        AppleService.presetServers.first { $0.url == url }.map { "\($0.name)  ·  \($0.url)" } ?? url
+    }
+
+    func persist() { UserDefaults.standard.set(saved, forKey: "anisetteSaved") }
+
+    var body: some View {
+        ZStack {
+            BackgroundView()
+            ScrollView {
+                VStack(spacing: 14) {
+                    SheetHeader(title: "Anisette & Mac model")
+                    Text("Used when you sign in to your Apple ID. RojLoad uses exactly the server you pick here and never switches by itself.")
+                        .font(.footnote).foregroundStyle(.secondary)
+
+                    GlassCard {
+                        Text("Server").font(.footnote).foregroundStyle(.secondary)
+                        VStack(spacing: 6) {
+                            ForEach(all, id: \.self) { url in
+                                Button { current = url } label: {
+                                    HStack {
+                                        Text(label(url)).font(.subheadline).lineLimit(2).multilineTextAlignment(.leading)
+                                        Spacer()
+                                        if current == url { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                                    }.padding(14).inset(16)
+                                }.buttonStyle(.plain)
+                                .contextMenu {
+                                    if !AppleService.presetServers.contains(where: { $0.url == url }) {
+                                        Button("Remove", role: .destructive) {
+                                            saved.removeAll { $0 == url }; persist()
+                                            if current == url { current = AppleService.defaultAnisette }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text("Long-press a saved server to remove it.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+
+                    GlassCard {
+                        Text("Add a server").font(.footnote).foregroundStyle(.secondary)
+                        TextField("https://…", text: $draft)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .keyboardType(.URL).padding(14).inset(16)
+                        HStack(spacing: 10) {
+                            Button { Task { await apple.testAnisette(draft.isEmpty ? current : draft) } } label: {
+                                Text("Test").frame(maxWidth: .infinity).padding(.vertical, 12).inset(18)
+                            }.buttonStyle(.plain)
+                            Button {
+                                let u = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !u.isEmpty else { return }
+                                if !all.contains(u) { saved.append(u); persist() }
+                                current = u; draft = ""
+                            } label: {
+                                Text("Save and use").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+                                    .background(sunGradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            }.buttonStyle(.plain).disabled(draft.isEmpty)
+                        }
+                        if !apple.anisetteStatus.isEmpty {
+                            Text(apple.anisetteStatus).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+
+                    GlassCard {
+                        Text("Mac model").font(.footnote).foregroundStyle(.secondary)
+                        Text("Apple sees this model together with the anisette data. Leave it on Default to use what the server says. If sign-in fails with -20970, try another model.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Menu {
+                            Button("Default (what the server says)") { macModel = "" }
+                            ForEach(AppleService.macModels, id: \.self) { m in
+                                Button(m) { macModel = m }
+                            }
+                        } label: {
+                            HStack {
+                                Text(macModel.isEmpty ? "Default (what the server says)" : macModel)
+                                Spacer()
+                                Image(systemName: "chevron.up.chevron.down").foregroundStyle(.secondary)
+                            }.padding(14).inset(16)
+                        }.buttonStyle(.plain)
+                        TextField("or type a model, e.g. MacBookPro15,1", text: $macModel)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .padding(14).inset(16)
+                        TextField("Full client info (advanced, replaces the model)", text: $clientInfo, axis: .vertical)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .lineLimit(1...4).padding(14).inset(16)
+                        PrimaryButton(title: "Try to sign in", busy: apple.busy) {
+                            Task { await apple.testLogin() }
+                        }.disabled(apple.busy)
+                        if !apple.status.isEmpty {
+                            Text(apple.status).font(.footnote).textSelection(.enabled)
+                                .foregroundStyle(apple.status.hasPrefix("Error") ? Color.red : Color.secondary)
+                        }
+                    }
+                }.padding(20)
+            }
+        }
     }
 }
