@@ -2,11 +2,22 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <unistd.h>
+#include <getopt.h>
 
 // zsign.cpp is compiled with -Dmain=zsign_main, so its main() becomes zsign_main().
 int zsign_main(int argc, char *argv[]);
 
 extern "C" int rj_zsign(int argc, char **argv) {
+    // getopt keeps global state between calls. On the second signing in the same app
+    // session it would continue where the first call stopped and miss options like -o
+    // ("Use -o option to specify the output file"). Reset it before every run.
+    optind = 1;
+    opterr = 1;
+#ifdef __APPLE__
+    optreset = 1;
+#endif
+
     // zsign unzips the IPA into /tmp by default, and an iOS app cannot write there
     // ("Unzip failed!"). zsign has a -t option for the temp folder, so give it the app's own one.
     bool hasTemp = false;
