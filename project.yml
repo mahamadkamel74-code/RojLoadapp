@@ -54,4 +54,15 @@ targets:
           - "$(SRCROOT)/ThirdParty/openssl-ios/include"
         LIBRARY_SEARCH_PATHS:
           - "$(SRCROOT)/ThirdParty/openssl-ios/lib"
-        OTHER_LDFLAGS: ["-lssl", "-lcrypto"]
+          - "$(SRCROOT)/ThirdParty/rojinstall"
+        OTHER_LDFLAGS:
+          - "-lssl"
+          - "-lcrypto"
+          - "-lrojinstall"
+          - "-lresolv"
+          - "-framework"
+          - "Security"
+          - "-framework"
+          - "SystemConfiguration"
+          - "-framework"
+          - "CoreFoundation"
