@@ -906,6 +906,42 @@ final class AppleService: ObservableObject {
         }
     }
 
+    /// If a create attempt fails half way (Apple made the certificate but the
+    /// p12 could not be built), the certificate stays on the Apple ID and
+    /// uses up the free-account limit. This removes it again.
+    private func cleanupHalfCreated(machineName: String) async {
+        guard let team = self.team,
+              let session = self.session else {
+            return
+        }
+
+        do {
+            let remote: [ALTX509Certificate] = try await call {
+                ALTAppleAPI.shared.fetchCertificates(
+                    for: team,
+                    session: session,
+                    completionHandler: $0
+                )
+            }
+
+            let leftovers = remote.filter {
+                ($0.machineName ?? "") == machineName
+            }
+
+            try await revokeAll(leftovers) { certificate, done in
+                ALTAppleAPI.shared.revoke(
+                    certificate,
+                    for: team,
+                    session: session,
+                    completionHandler: done
+                )
+            }
+        } catch {
+            // Cleanup is best effort. The next create also removes
+            // every certificate whose name starts with "RojLoad".
+        }
+    }
+
     // MARK: Ensure Certificate
 
     func ensureCertificate(force: Bool) async {
@@ -987,25 +1023,76 @@ final class AppleService: ObservableObject {
                 )
             }
 
-            let name = "RojLoad " +
-                String(UUID().uuidString.prefix(6))
+            // Create the certificate. If Apple answers without usable
+            // certificate data ("Certificate PEM data is missing"), remove
+            // the half-created certificate, sign in again with fresh
+            // Anisette data, and try once more.
+            var serial = ""
+            var p12Data = Data()
+            var password = ""
+            var lastError: Error?
+            var succeeded = false
 
-            let certificate: ALTCertificate = try await call {
-                ALTAppleAPI.shared.addCertificate(
-                    machineName: name,
-                    to: team,
-                    session: session,
-                    completionHandler: $0
-                )
+            for attempt in 1...2 {
+                guard let currentTeam = self.team,
+                      let currentSession = self.session else {
+                    throw AppleError.msg(
+                        "Sign in with your Apple ID first."
+                    )
+                }
+
+                let name = "RojLoad " +
+                    String(UUID().uuidString.prefix(6))
+
+                do {
+                    let certificate: ALTCertificate = try await call {
+                        ALTAppleAPI.shared.addCertificate(
+                            machineName: name,
+                            to: currentTeam,
+                            session: currentSession,
+                            completionHandler: $0
+                        )
+                    }
+
+                    let newPassword = String(
+                        UUID().uuidString.prefix(12)
+                    )
+
+                    let data = try certificate.encryptedP12Data(
+                        password: newPassword
+                    )
+
+                    serial = certificate.serialNumber
+                    p12Data = data
+                    password = newPassword
+                    succeeded = true
+                    break
+
+                } catch {
+                    lastError = error
+
+                    status = "Create failed, cleaning up…"
+                    await cleanupHalfCreated(machineName: name)
+
+                    if attempt == 1 {
+                        status = "Trying again with a fresh sign in…"
+
+                        lastAuth = nil
+                        self.session = nil
+
+                        try? await Task.sleep(
+                            nanoseconds: 2_000_000_000
+                        )
+
+                        try await freshSession()
+                    }
+                }
             }
 
-            let password = String(
-                UUID().uuidString.prefix(12)
-            )
-
-            let p12Data = try certificate.encryptedP12Data(
-                password: password
-            )
+            guard succeeded else {
+                throw lastError ??
+                    AppleError.msg("Could not create the certificate.")
+            }
 
             try p12Data.write(
                 to: p12URL,
@@ -1021,7 +1108,7 @@ final class AppleService: ObservableObject {
             }
 
             UserDefaults.standard.set(
-                certificate.serialNumber,
+                serial,
                 forKey: "certSerial"
             )
 
