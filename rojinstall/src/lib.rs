@@ -15,6 +15,7 @@ fn run(pairing: &str, ipa: &str, host: &str) -> Result<(), String> {
 
     let provider = TcpProvider {
         addr,
+        scope_id: None,
         pairing_file,
         label: "RojLoad".to_string(),
     };
