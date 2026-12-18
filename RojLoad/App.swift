@@ -430,6 +430,7 @@ struct CertificatesView: View {
 struct PairingView: View {
     @ObservedObject var apple = AppleService.shared
     @State var typed = ""
+    @State var report = ""
     var body: some View {
         ZStack {
             BackgroundView()
@@ -482,6 +483,19 @@ struct PairingView: View {
                             Label("Import pairing file", systemImage: "doc.badge.plus")
                                 .frame(maxWidth: .infinity).padding(.vertical, 14).inset(18)
                         }.buttonStyle(.plain)
+                    }
+                    GlassCard {
+                        Text("Check the pairing file").font(.footnote).foregroundStyle(.secondary)
+                        Text("Shows what kind of file was imported, without showing any secret. Use it if installing says it cannot read the pairing file.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button { report = PairingCheck.describe(apple.pairingURL) } label: {
+                            Label("Check file", systemImage: "checkmark.shield")
+                                .frame(maxWidth: .infinity).padding(.vertical, 14).inset(18)
+                        }.buttonStyle(.plain)
+                        if !report.isEmpty {
+                            Text(report).font(.footnote).textSelection(.enabled)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     if !apple.status.isEmpty { Text(apple.status).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
                 }.padding(20)
