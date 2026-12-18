@@ -22,7 +22,7 @@ enum DeviceBridge {
         let path = await AppleService.shared.pairingURL.path
 
         guard FileManager.default.fileExists(atPath: path) else {
-            throw AppleError.msg("No pairing file. Import it in Tools > Device first.")
+            throw AppleError.msg("No pairing file. Import it in Tools > Pairing first.")
         }
 
         guard VPNMonitor.check() else {
@@ -92,13 +92,20 @@ enum DeviceBridge {
 // MARK: - JIT through StikDebug
 
 enum JIT {
+    /// Opens StikDebug normally.
+    static func openStikDebug(completion: @escaping (Bool) -> Void) {
+        guard let url = URL(string: "stikdebug://") else {
+            completion(false)
+            return
+        }
+
+        UIApplication.shared.open(url) { ok in completion(ok) }
+    }
+
     /// Opens StikDebug for one app. If its address scheme is not understood,
     /// StikDebug is opened normally and the app is picked from its list.
     static func enable(bundleID: String, completion: @escaping (Bool) -> Void) {
-        let direct = URL(string: "stikdebug://enable-jit?bundle-id=\(bundleID)")
-        let plain = URL(string: "stikdebug://")
-
-        guard let direct, let plain else {
+        guard let direct = URL(string: "stikdebug://enable-jit?bundle-id=\(bundleID)") else {
             completion(false)
             return
         }
@@ -107,15 +114,17 @@ enum JIT {
             if ok {
                 completion(true)
             } else {
-                UIApplication.shared.open(plain) { ok2 in completion(ok2) }
+                openStikDebug(completion: completion)
             }
         }
     }
 }
 
-// MARK: - Installed apps
+// MARK: - Sideloaded apps and JIT list
 
 struct InstalledAppsView: View {
+    var jitMode = false
+
     @State var apps: [DeviceApp] = []
     @State var loading = false
     @State var message = ""
@@ -131,11 +140,23 @@ struct InstalledAppsView: View {
             BackgroundView()
             ScrollView {
                 VStack(spacing: 14) {
-                    SheetHeader(title: "Installed apps")
+                    SheetHeader(title: jitMode ? "JIT" : "Sideloaded apps")
 
-                    Text("Apps on this device, read through LocalDevVPN and your pairing file. Tap the bolt to enable JIT with StikDebug.")
+                    Text(jitMode
+                         ? "Tap the bolt next to an app to enable JIT for it with StikDebug. Needs LocalDevVPN running."
+                         : "Apps on this device, read through LocalDevVPN and your pairing file. Tap the bolt to enable JIT with StikDebug.")
                         .font(.footnote).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if jitMode {
+                        PrimaryButton(title: "Open StikDebug") {
+                            JIT.openStikDebug { ok in
+                                DispatchQueue.main.async {
+                                    message = ok ? "" : "Error: StikDebug is not installed, or cannot be opened from here."
+                                }
+                            }
+                        }
+                    }
 
                     PrimaryButton(title: "Refresh", busy: loading) {
                         Task { await load() }
@@ -154,7 +175,10 @@ struct InstalledAppsView: View {
                 }.padding(20)
             }
         }
-        .task { await load() }
+        .task {
+            onlyJIT = jitMode
+            await load()
+        }
         .alert("Uninstall?", isPresented: Binding(
             get: { toRemove != nil },
             set: { if !$0 { toRemove = nil } }
@@ -190,8 +214,10 @@ struct InstalledAppsView: View {
                 Image(systemName: "bolt.fill").font(.title3)
                     .foregroundStyle(app.jit ? Theme.shared.c1 : Color.secondary)
             }
-            Button { toRemove = app } label: {
-                Image(systemName: "trash").font(.title3).foregroundStyle(.red)
+            if !jitMode {
+                Button { toRemove = app } label: {
+                    Image(systemName: "trash").font(.title3).foregroundStyle(.red)
+                }
             }
         }
         .buttonStyle(.plain)
@@ -428,10 +454,34 @@ struct SourcesView: View {
     }
 }
 
-// MARK: - Tools screen (replaces ToolsView and ToolSheet in App.swift)
+// MARK: - Tools screen (grid like SideInstaller, RojLoad design)
+
+struct ToolTile: View {
+    let icon: String
+    let title: String
+    let caption: String
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 66, height: 66)
+                .background(sunGradient, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+
+            Text(title).font(.headline).multilineTextAlignment(.center)
+
+            Text(caption).font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, minHeight: 176)
+        .padding(14)
+        .glass(28)
+    }
+}
 
 enum ToolSheet: String, Identifiable {
-    case certs, pairing, apps, sources
+    case pairing, jit, certs, apps, sources
     var id: String { rawValue }
 }
 
@@ -439,59 +489,54 @@ struct ToolsView: View {
     @ObservedObject var apple = AppleService.shared
     @ObservedObject var vpn = VPNMonitor.shared
     @State var sheet: ToolSheet?
-    @State var jitMessage = ""
+    @State var note = ""
 
-    func openStikDebug() {
-        guard let url = URL(string: "stikdebug://") else { return }
-        UIApplication.shared.open(url) { ok in
-            DispatchQueue.main.async {
-                jitMessage = ok ? "" : "StikDebug is not installed, or cannot be opened from here."
-            }
-        }
-    }
+    let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             Text("Tools").font(.largeTitle.bold()).frame(maxWidth: .infinity, alignment: .leading)
 
-            Button { sheet = .certs } label: {
-                ToolCard(icon: "checkmark.seal.fill", title: "Certificates",
-                         text: "Get your certificate from your Apple ID, export p12, revoke",
-                         badge: apple.isLoggedIn ? "Ready" : "Sign in")
-            }.buttonStyle(.plain)
+            LazyVGrid(columns: columns, spacing: 14) {
+                Button { sheet = .pairing } label: {
+                    ToolTile(icon: "lock.iphone", title: "Pairing",
+                             caption: apple.udid.isEmpty ? "Add your UDID and pairing file" : "UDID saved")
+                }.buttonStyle(.plain)
 
-            Button { sheet = .pairing } label: {
-                ToolCard(icon: "iphone.and.arrow.forward", title: "Device",
-                         text: "Your UDID, and the pairing file if you have one",
-                         badge: apple.udid.isEmpty ? "Add UDID" : "Ready")
-            }.buttonStyle(.plain)
+                Button { sheet = .jit } label: {
+                    ToolTile(icon: "bolt.fill", title: "JIT",
+                             caption: vpn.on ? "Enable JIT for your apps" : "Needs LocalDevVPN")
+                }.buttonStyle(.plain)
 
-            Button { sheet = .apps } label: {
-                ToolCard(icon: "square.stack.3d.up.fill", title: "Installed apps",
-                         text: vpn.on ? "See the apps on this device, enable JIT, uninstall" : "Needs LocalDevVPN running. Turn it on first.",
-                         badge: vpn.on ? "Open" : "VPN off")
-            }.buttonStyle(.plain)
+                Button { sheet = .certs } label: {
+                    ToolTile(icon: "checkmark.seal.fill", title: "Certificates",
+                             caption: apple.isLoggedIn ? "Create, import, export, revoke" : "Sign in first")
+                }.buttonStyle(.plain)
 
-            Button { sheet = .sources } label: {
-                ToolCard(icon: "shippingbox.fill", title: "Sources",
-                         text: "Add app sources, then download and sign an app from them",
-                         badge: "Open")
-            }.buttonStyle(.plain)
+                Button { note = "Entitlements editing is coming soon." } label: {
+                    ToolTile(icon: "checklist", title: "Entitlements", caption: "Coming soon")
+                }.buttonStyle(.plain)
 
-            Button { openStikDebug() } label: {
-                ToolCard(icon: "bolt.fill", title: "JIT",
-                         text: vpn.on ? "Opens StikDebug, which enables JIT for your apps" : "Needs LocalDevVPN running. Turn it on first.",
-                         badge: vpn.on ? "Open" : "VPN off")
-            }.buttonStyle(.plain)
+                Button { sheet = .apps } label: {
+                    ToolTile(icon: "calendar.badge.clock", title: "Sideloaded apps",
+                             caption: vpn.on ? "See, JIT, uninstall" : "Needs LocalDevVPN")
+                }.buttonStyle(.plain)
 
-            if !jitMessage.isEmpty {
-                Text(jitMessage).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Button { sheet = .sources } label: {
+                    ToolTile(icon: "shippingbox.fill", title: "Sources",
+                             caption: "Download apps from a source")
+                }.buttonStyle(.plain)
+            }
+
+            if !note.isEmpty {
+                Text(note).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
         }
         .sheet(item: $sheet) { s in
             switch s {
-            case .certs: CertificatesView()
             case .pairing: PairingView()
+            case .jit: InstalledAppsView(jitMode: true)
+            case .certs: CertificatesView()
             case .apps: InstalledAppsView()
             case .sources: SourcesView()
             }
