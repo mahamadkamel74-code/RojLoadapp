@@ -603,7 +603,56 @@ final class AppleService: ObservableObject {
 
     // MARK: Authentication
 
+    /// Apple sign-in often fails the first time because of the Anisette data.
+    /// Try again with fresh data a few times before giving up (SideInstaller does the same).
+    /// A wrong password is NOT retried.
     private func authenticate(
+        appleID: String,
+        password: String
+    ) async throws {
+        var lastError: Error?
+
+        for attempt in 1...3 {
+            do {
+                if attempt > 1 {
+                    status = "Signing in to Apple (attempt \(attempt))…"
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                }
+
+                try await authenticateOnce(
+                    appleID: appleID,
+                    password: password
+                )
+                return
+
+            } catch {
+                lastError = error
+
+                let message = error.localizedDescription.lowercased()
+                let retryTerms = [
+                    "anisette",
+                    "-20970",
+                    "-80043",
+                    "-80044",
+                    "-80045",
+                    "-80046",
+                    "cannot be completed at this time",
+                    "timed out",
+                    "network connection"
+                ]
+
+                let retryable =
+                    error is URLError ||
+                    retryTerms.contains { message.contains($0) }
+
+                if !retryable { break }
+            }
+        }
+
+        throw lastError ?? AppleError.msg("Sign in failed.")
+    }
+
+    private func authenticateOnce(
         appleID: String,
         password: String
     ) async throws {
