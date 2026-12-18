@@ -116,10 +116,10 @@ struct BackgroundView: View {
 
 // MARK: - Tabs
 enum AppTab: String, CaseIterable {
-    case sign = "Sign", apps = "My apps", tools = "Tools", about = "About"
+    case sign = "Install", apps = "My apps", tools = "Tools", about = "About"
     var icon: String {
         switch self {
-        case .sign: return "signature"
+        case .sign: return "arrow.down.circle.fill"
         case .apps: return "square.grid.2x2.fill"
         case .tools: return "wrench.and.screwdriver.fill"
         case .about: return "info.circle.fill"
@@ -190,7 +190,7 @@ struct RootView: View {
 
     @ViewBuilder var screen: some View {
         switch tab {
-        case .sign: SignView()
+        case .sign: InstallView()
         case .apps: AppsView()
         case .tools: ToolsView()
         case .about: AboutView()
@@ -239,7 +239,7 @@ struct TabBarView: View {
     }
 }
 
-// MARK: - Apps you can download from inside the Sign tab
+// MARK: - Apps you can download from inside the Install tab
 enum AppChoice: String, CaseIterable {
     case sidestore = "SideStore", livecontainer = "LiveContainer", altstore = "AltStore"
     var repo: String {
@@ -330,7 +330,7 @@ struct ActionRow: View {
     }
 }
 
-// MARK: - Tools
+// MARK: - Tools (the Tools screen itself is in NewTools.swift)
 struct ToolCard: View {
     let icon: String, title: String, text: String
     var badge: String = "Soon"
@@ -347,52 +347,6 @@ struct ToolCard: View {
                 .background(badge == "Ready" ? Color.green.opacity(0.28) : Color.white.opacity(0.1), in: Capsule())
         }
         .padding(16).glass(28)
-    }
-}
-
-enum ToolSheet: String, Identifiable {
-    case certs, pairing
-    var id: String { rawValue }
-}
-
-struct ToolsView: View {
-    @ObservedObject var apple = AppleService.shared
-    @ObservedObject var vpn = VPNMonitor.shared
-    @State var sheet: ToolSheet?
-    @State var jitMessage = ""
-
-    func openStikDebug() {
-        guard let url = URL(string: "stikdebug://") else { return }
-        UIApplication.shared.open(url) { ok in
-            DispatchQueue.main.async { jitMessage = ok ? "" : "StikDebug is not installed, or cannot be opened from here." }
-        }
-    }
-    var body: some View {
-        VStack(spacing: 14) {
-            Text("Tools").font(.largeTitle.bold()).frame(maxWidth: .infinity, alignment: .leading)
-            Button { sheet = .certs } label: {
-                ToolCard(icon: "checkmark.seal.fill", title: "Certificates",
-                         text: "Get your certificate from your Apple ID, export p12, revoke",
-                         badge: apple.isLoggedIn ? "Ready" : "Sign in")
-            }.buttonStyle(.plain)
-            Button { sheet = .pairing } label: {
-                ToolCard(icon: "iphone.and.arrow.forward", title: "Device",
-                         text: "Your UDID, and the pairing file if you have one",
-                         badge: apple.udid.isEmpty ? "Add UDID" : "Ready")
-            }.buttonStyle(.plain)
-            Button { openStikDebug() } label: {
-                ToolCard(icon: "bolt.fill", title: "JIT",
-                         text: vpn.on ? "Opens StikDebug, which enables JIT for your apps" : "Needs LocalDevVPN running. Turn it on first.",
-                         badge: vpn.on ? "Open" : "VPN off")
-            }.buttonStyle(.plain)
-            if !jitMessage.isEmpty { Text(jitMessage).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
-        }
-        .sheet(item: $sheet) { s in
-            switch s {
-            case .certs: CertificatesView()
-            case .pairing: PairingView()
-            }
-        }
     }
 }
 
@@ -481,7 +435,7 @@ struct PairingView: View {
             BackgroundView()
             ScrollView {
                 VStack(spacing: 14) {
-                    SheetHeader(title: "Device")
+                    SheetHeader(title: "Pairing")
                     InfoCard(title: "Device UDID", value: apple.udid.isEmpty ? "Not set yet" : apple.udid,
                              note: "Apple needs the UDID to make a profile. Import the same pairing file SideInstaller uses and the UDID is filled in for you.")
                     GlassCard {
@@ -521,8 +475,8 @@ struct PairingView: View {
                         }.disabled(apple.busy)
                     }
                     GlassCard {
-                        Text("Pairing file (optional)").font(.footnote).foregroundStyle(.secondary)
-                        Text("Import the pairing file you already use in SideInstaller. RojLoad reads your UDID from it by itself. iOS cannot make a pairing file on the device.")
+                        Text("Pairing file").font(.footnote).foregroundStyle(.secondary)
+                        Text("Import the pairing file you already use in SideInstaller. RojLoad reads your UDID from it by itself, and uses it to install apps and list them. iOS cannot make a pairing file on the device.")
                             .font(.caption).foregroundStyle(.secondary)
                         Button { DocPicker.present { apple.importPairing($0) } } label: {
                             Label("Import pairing file", systemImage: "doc.badge.plus")
@@ -560,7 +514,7 @@ func runZsignLogged(_ args: [String]) -> (code: Int32, log: String) {
     return (code, String(tail.prefix(700)))
 }
 
-// MARK: - Sign tab
+// MARK: - Sign (shown under Advanced in the Install tab)
 struct SignView: View {
     enum Kind { case ipa, p12, prov }
     @State var ipa: URL?
@@ -586,7 +540,7 @@ struct SignView: View {
         VStack(spacing: 16) {
             // title
             VStack(alignment: .leading, spacing: 4) {
-                Text("Sign").font(.largeTitle.bold())
+                Text("Sign your own IPA").font(.title2.bold())
                 Text("Pick an IPA, choose how to sign it, then tap Sign.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
@@ -640,7 +594,7 @@ struct SignView: View {
                         Label("Open signed IPA in… / Share", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity).padding(.vertical, 14).inset(18)
                     }.buttonStyle(.plain)
-                    Text("Signed IPAs are kept in My apps. RojLoad cannot install by itself yet: share the file to LiveContainer or SideStore.")
+                    Text("Signed IPAs are kept in My apps. Tap the install button there to put the app on this device.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
