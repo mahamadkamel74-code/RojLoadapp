@@ -454,6 +454,57 @@ struct SourcesView: View {
     }
 }
 
+// MARK: - Pairing file check (shows what kind of file was imported, never its secrets)
+
+enum PairingCheck {
+    static func describe(_ url: URL) -> String {
+        guard let data = try? Data(contentsOf: url) else {
+            return "No pairing file is saved yet. Import one first."
+        }
+
+        var lines = ["Size: \(data.count) bytes"]
+
+        let normalKeys = [
+            "DeviceCertificate", "HostCertificate", "HostID",
+            "HostPrivateKey", "RootCertificate", "RootPrivateKey", "SystemBUID"
+        ]
+
+        var format = PropertyListSerialization.PropertyListFormat.xml
+
+        if let object = try? PropertyListSerialization.propertyList(
+            from: data, options: [], format: &format
+        ) {
+            lines.append("Format: property list (\(format == .binary ? "binary" : "xml"))")
+
+            if let dict = object as? [String: Any] {
+                lines.append("Keys: " + dict.keys.sorted().joined(separator: ", "))
+
+                let missing = normalKeys.filter { dict[$0] == nil }
+                lines.append(missing.isEmpty
+                    ? "This has every key a normal pairing file needs."
+                    : "Missing keys of a normal pairing file: " + missing.joined(separator: ", "))
+            } else {
+                lines.append("The top level is not a dictionary.")
+            }
+        } else if let object = try? JSONSerialization.jsonObject(with: data) {
+            lines.append("Format: JSON")
+
+            if let dict = object as? [String: Any] {
+                lines.append("Keys: " + dict.keys.sorted().joined(separator: ", "))
+            }
+
+            lines.append("A normal pairing file is a property list, not JSON.")
+        } else {
+            lines.append("Format: not a property list and not JSON")
+
+            let bytes = data.prefix(8).map { String(format: "%02X", $0) }.joined(separator: " ")
+            lines.append("First bytes: \(bytes)")
+        }
+
+        return lines.joined(separator: "\n")
+    }
+}
+
 // MARK: - Tools screen (grid like SideInstaller, RojLoad design)
 
 struct ToolTile: View {
