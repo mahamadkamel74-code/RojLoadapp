@@ -20,6 +20,7 @@ struct InstallView: View {
     @State var finished = ""
     @State var worker: Task<Void, Never>?
     @State var showAdvanced = false
+    @State var showGuide = false
 
     var titles: [String] {
         [
@@ -43,6 +44,22 @@ struct InstallView: View {
     var body: some View {
         VStack(spacing: 16) {
             heading
+
+            Button { showGuide = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "questionmark.circle.fill").font(.title2).foregroundStyle(Theme.shared.c1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("New here? Start guide").font(.headline)
+                        Text("What to do first, step by step, and what to do when something fails.")
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                }
+                .padding(16)
+            }
+            .buttonStyle(.plain)
+            .glassButton(26)
 
             GlassCard {
                 HStack(spacing: 10) {
@@ -133,6 +150,7 @@ struct InstallView: View {
                 SignView()
             }
         }
+        .sheet(isPresented: $showGuide) { StartGuideView() }
     }
 
     // MARK: header
@@ -211,9 +229,7 @@ struct InstallView: View {
                 }
 
                 try await run(1) {
-                    guard FileManager.default.fileExists(atPath: apple.pairingURL.path) else {
-                        throw AppleError.msg("No pairing file. Import it in Tools > Pairing.")
-                    }
+                    try PairingInfo.requireLockdown(apple.pairingURL.path)
                 }
 
                 try await run(2) {
