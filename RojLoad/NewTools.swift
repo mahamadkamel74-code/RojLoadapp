@@ -25,6 +25,8 @@ enum DeviceBridge {
             throw AppleError.msg("No pairing file. Import it in Tools > Pairing first.")
         }
 
+        try PairingInfo.requireLockdown(path)
+
         guard VPNMonitor.check() else {
             throw AppleError.msg("LocalDevVPN is not running. Turn it on and try again.")
         }
