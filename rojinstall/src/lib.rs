@@ -10,6 +10,8 @@ use idevice::{
 };
 use serde_json::json;
 
+mod pairing;
+
 // ---------------------------------------------------------------- helpers
 
 fn make_provider(pairing: &str, host: &str) -> Result<TcpProvider, String> {
