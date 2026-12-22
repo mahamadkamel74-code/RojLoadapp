@@ -618,7 +618,7 @@ struct SignView: View {
                         Label("Open signed IPA in… / Share", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity).padding(.vertical, 14).inset(18)
                     }.buttonStyle(.plain)
-                    Text("Signed IPAs are kept in My apps. Tap the install button there to put the app on this device.")
+                    Text("Signed IPAs are kept in My apps. To install one, tap Save to Files there, then install the file with SideInstaller or LiveContainer. Installing from inside RojLoad is not available yet for the iOS 27 pairing.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -745,10 +745,21 @@ struct SignView: View {
     func run(_ args: [String], _ outURL: URL, name: String, bundle: String, apple: Bool) {
         DispatchQueue.global().async {
             let result = runZsignLogged(args)
+            let produced = result.code == 0 && FileManager.default.fileExists(atPath: outURL.path)
+            let check = produced ? IPACheck.signature(outURL) : SignatureCheck.unreadable
             DispatchQueue.main.async {
                 busy = false
-                if result.code == 0 && FileManager.default.fileExists(atPath: outURL.path) {
-                    out = outURL; status = "Signed. Saved in My apps."
+                if produced {
+                    switch check {
+                    case .missing(let what):
+                        status = "Failed. zsign finished, but the file has no signature: \(what). It was not saved."
+                        return
+                    case .ok:
+                        status = "Signed and checked: the signature is inside the file. Saved in My apps."
+                    case .unreadable:
+                        status = "Signed. The file is very large, so RojLoad could not check it. Saved in My apps."
+                    }
+                    out = outURL
                     SignedStore.shared.add(from: outURL, name: name, bundleID: bundle, viaAppleID: apple)
                 } else {
                     status = "Failed (code \(result.code)). " + (result.log.isEmpty ? "zsign gave no message. Check the p12 password, and that the profile matches the certificate." : result.log)
