@@ -11,6 +11,12 @@ targets:
   RojLoad:
     type: application
     platform: iOS
+    info:
+      path: RojLoad/Info.plist
+      properties:
+        NSBonjourServices:
+          - _remotepairing-pairable-host._tcp
+        NSLocalNetworkUsageDescription: "RojLoad talks to this device through LocalDevVPN."
     dependencies:
       - package: AltSign
         product: AltSign-Static
