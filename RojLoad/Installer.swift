@@ -11,6 +11,8 @@ enum Installer {
             throw AppleError.msg("No pairing file. Import it in Tools > Device first.")
         }
 
+        try PairingInfo.requireLockdown(pairing.path)
+
         guard FileManager.default.fileExists(atPath: ipa.path) else {
             throw AppleError.msg("The signed IPA file was not found.")
         }
