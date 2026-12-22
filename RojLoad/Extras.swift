@@ -393,6 +393,10 @@ func signIPAWithAppleID(_ ipa: URL) async throws -> URL {
     let size = ((try? FileManager.default.attributesOfItem(atPath: out.path)[.size]) as? NSNumber)?.intValue ?? 0
     guard size > 50_000 else { throw AppleError.msg("The signed file is empty or broken. Try signing again.") }
     _ = try IPAInfo.read(out)   // must still be a readable IPA
+
+    if case .missing(let what) = IPACheck.signature(out) {
+        throw AppleError.msg("zsign finished, but the file has no signature: \(what).")
+    }
     SignedStore.shared.add(from: out, name: b.name, bundleID: b.bundleID, viaAppleID: true)
     return out
 }
