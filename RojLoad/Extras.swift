@@ -234,6 +234,7 @@ struct AppsView: View {
                 }
                 .disabled(installingID != nil)
             }
+            Button { FileSaver.present(store.url(item)) } label: { Image(systemName: "folder.badge.plus").font(.title3) }
             Button { FileShare.present(store.url(item)) } label: { Image(systemName: "square.and.arrow.up").font(.title3) }
             Button { store.remove(item) } label: { Image(systemName: "trash").font(.title3).foregroundStyle(.red) }
         }
