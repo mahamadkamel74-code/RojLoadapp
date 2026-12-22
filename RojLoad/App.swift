@@ -431,12 +431,22 @@ struct PairingView: View {
     @ObservedObject var apple = AppleService.shared
     @State var typed = ""
     @State var report = ""
+    @State var showWizard = false
     var body: some View {
         ZStack {
             BackgroundView()
             ScrollView {
                 VStack(spacing: 14) {
                     SheetHeader(title: "Pairing")
+                    GlassCard {
+                        Text("Pair this device (iOS 27)").font(.footnote).foregroundStyle(.secondary)
+                        Text("No file to import. RojLoad pairs this iPad with itself. In Settings > Privacy & Security > Developer Mode you tap “Pair with RojLoad” and type a code.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        PrimaryButton(title: PairingManager.shared.hasFile ? "Pair again" : "Pair this device") {
+                            showWizard = true
+                        }
+                    }
+                    .sheet(isPresented: $showWizard) { PairWizardView() }
                     InfoCard(title: "Device UDID", value: apple.udid.isEmpty ? "Not set yet" : apple.udid,
                              note: "Apple needs the UDID to make a profile. Import the same pairing file SideInstaller uses and the UDID is filled in for you.")
                     GlassCard {
